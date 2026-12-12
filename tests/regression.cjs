@@ -135,6 +135,124 @@ async function run() {
         ctx.chat = [];
       }
 
+      // 小红书剧情热搜、AI 搜索与离线检索。用可控的异步回复覆盖乱序及切换聊天。
+      {
+        const original = window.iphoneRequestChatCompletion;
+        const collect = window.iphoneWbCollectState;
+        const prompts = [];
+        window.iphoneWbCollectState = async () => ({ mode: 'strings', stringsText: '世界书里的九州城' });
+        window.iphoneRequestChatCompletion = (_, messages) => {
+          prompts.push(messages.map(m => m.content).join('\n'));
+          return new Promise(resolve => requests.push(resolve));
+        };
+        const settings = iphoneGetSettings();
+        const saved = { apiUrl: settings.apiUrl, model: settings.model };
+        settings.model = '';
+        ctx.chat = [null, { name: '旁白', mes: '东门夜市开张' }, { is_system: true, mes: '系统指令' },
+          { mes: iphoneWrapMessageFloorInner('仅限手机的秘密') }];
+        const old = { id: 'old', authorId: 'a', authorName: '小小', title: '夜市攻略', topics: ['夜市'], likes: 99, ts: 1 };
+        iphoneSetXhsData(null, { notes: [old, { ...old, id: 'secret', private: true, title: '夜市密信', topics: ['秘密'] }] });
+        const app = buildXhsAppScreen();
+        document.body.appendChild(app);
+        const el = sel => app.querySelector('.iphone-xhs__' + sel);
+        const view = el('search');
+        const click = sel => view.querySelector(sel).click();
+        const submit = word => {
+          view.querySelector('input').value = word;
+          view.querySelector('form').requestSubmit();
+        };
+        const answer = async text => {
+          await until(() => requests.length);
+          requests.shift()(text);
+          await tick();
+        };
+        const data = iphoneGetXhsData;
+        const cards = () => [...view.querySelectorAll('.iphone-xhs__card')];
+        const hot = '.iphone-xhs__hot-row';
+        const back = () => click('[data-back]');
+        const reply = title => '昵称：星星\n标题：' + title + '\n正文：新开了摊位\n评论：\n小明：我也在附近';
+        el('hdsearch').click();
+        check(view.classList.contains('is-open') && view.querySelectorAll(hot).length === 1
+          && !requests.length, '离线热搜只展示公开话题');
+        click(hot);
+        check(cards().length === 1 && cards()[0].dataset.noteId === 'old' && !requests.length, '离线快速搜索，不含私密帖');
+        submit('小小 夜市');
+        check(cards().length === 1 && data().searchHistory.length === 2, '多关键词匹配作者与标题');
+        back();
+        back();
+        Object.assign(settings, { apiUrl: 'https://example.invalid', model: 'mock' });
+        [...app.querySelectorAll('.iphone-xhs__channel')].find(btn => btn.textContent === '热点').click();
+        check(!el('hot-link').hidden, '热点频道提供榜单入口');
+        el('hot-link').click();
+        await answer('热搜：夜市｜爆\n1. #夜市#|热\n2、看花灯｜新');
+        check(data().hotBoard.topics.length === 2 && view.querySelector(hot).textContent === '1夜市爆', '剧情榜单解析去重');
+        click(hot);
+        check(cards().length === 1, 'AI 请求期间仍显示本地结果');
+        submit('夜市');
+        await answer(reply('城东晚餐推荐'));
+        check(prompts.length === 2 && prompts.every(p => p.includes('世界书里的九州城') && p.includes('东门夜市开张')
+          && !/系统指令|仅限手机的秘密|夜市密信/.test(p)) && prompts[1].includes('"夜市"'), '榜单与搜索携带世界书及可见剧情，排除手机楼层与私密帖');
+        check(cards().length === 2 && data().notes.at(-1).comments.length === 1
+          && iphoneXhsOnlySearched(data().notes.at(-1)), 'AI 笔记按原搜索词命中，带评论且不进入首页');
+        click('.iphone-xhs__search-tabs button:last-child');
+        check(cards()[0].dataset.noteId === 'old', '按热度排序');
+        click('.iphone-xhs__search-tabs button:nth-child(2)');
+        check(cards()[0].textContent.includes('城东晚餐推荐'), '按最新排序');
+        await iphoneSyncXhsNotesFloor();
+        await iphoneQqFloorSyncChain;
+        check(ctx.chat.at(-1).mes.includes('夜市攻略') && !/城东晚餐推荐|夜市密信/.test(ctx.chat.at(-1).mes), '临时搜索结果与私密帖不写入同步楼层');
+        cards()[0].click();
+        el('note-collect').click();
+        el('note-back').click();
+        check(data().notes.at(-1).collectMine && !iphoneXhsOnlySearched(data().notes.at(-1))
+          && view.classList.contains('is-open') && cards().length === 2, '收藏后保留笔记，详情返回搜索结果');
+        await iphoneQqFloorSyncChain;
+        back();
+        click('.iphone-xhs__search-chips button');
+        await tick();
+        check(!requests.length && data().searchHistory.length === 2, '相同剧情复用榜单及搜索缓存，历史去重');
+        click('.iphone-xhs__search-status button');
+        await answer('格式错误');
+        check(cards().length === 2 && view.textContent.includes('重试'), '生成失败保留结果并可重试');
+        click('.iphone-xhs__search-status button');
+        await answer(reply('城东晚餐推荐') + '\n昵称：花花\n标题：排队指南\n正文：记得带伞');
+        check(cards().length === 3, '主动再搜一批并排除重复标题');
+        submit('先发');
+        await until(() => requests.length === 1);
+        submit('后发');
+        await until(() => requests.length === 2);
+        requests.pop()(reply('新结果'));
+        await answer(reply('旧结果'));
+        check(cards().length === 1 && cards()[0].textContent.includes('新结果')
+          && !data().notes.some(n => n.title === '旧结果'), '旧响应不覆盖新搜索或写入存档');
+        submit('撤回');
+        await until(() => requests.length === 1);
+        back();
+        await answer(reply('不应保存'));
+        check(!data().notes.some(n => n.title === '不应保存') && view.querySelector(hot), '返回榜单后丢弃迟到的搜索响应');
+        submit('剧情变动前');
+        await until(() => requests.length === 1);
+        ctx.chat.push({ name: '旁白', mes: '剧情已推进' });
+        await answer(reply('过时结果'));
+        check(!data().notes.some(n => n.title === '过时结果'), '生成期间剧情变化丢弃过时笔记');
+        back();
+        await answer('热搜：新剧情｜热');
+        check(data().hotBoard.topics[0].word === '新剧情' && prompts.at(-1).includes('剧情已推进'), '剧情变化刷新榜单');
+        click('.iphone-xhs__hot-board button');
+        await answer('错误');
+        check(view.textContent.includes('重新加载') && data().hotBoard.topics[0].word === '新剧情', '手动换榜失败保留原榜');
+        click('.iphone-xhs__search-history button');
+        check(!data().searchHistory.length && !el('search-chips'), '可清空搜索历史');
+        const batch = iphoneNormalizeXhsData({ notes: Array.from({ length: 250 }, (_, i) =>
+          ({ ...old, id: String(i), searchKey: i >= 200 ? 'test' : '' })) });
+        check(batch.notes.length === 236 && batch.notes[0].id === '0', '临时搜索结果独立限量');
+        app.remove();
+        window.iphoneRequestChatCompletion = original;
+        window.iphoneWbCollectState = collect;
+        Object.assign(settings, saved);
+        ctx.chat = [];
+      }
+
       set(20000000000.05);
       const { order } = iphoneTaobaoPurchase(iphoneGetTaobaoData().products[0], 1, null);
       check(balance() === (2000000000005 - Math.round(order.total * 100)) / 100, '大额淘宝付款');
@@ -166,6 +284,8 @@ async function run() {
       for (const [start, reply] of [
         [iphoneAssessWechatWallet, '零钱余额：777'],
         [() => iphoneGenerateTaobaoProducts(null, '甲的茶'), '标题：甲的茶\n价格：5'],
+        [iphoneXhsRefreshHotBoard, '热搜：旧角色的话题｜热'],
+        [() => iphoneGenerateXhsNotes(null, '夜市'), '昵称：甲的朋友\n标题：甲的笔记\n正文：甲的内容'],
         [() => iphoneGenerateXhsNotes(null), '昵称：甲的朋友\n标题：甲的笔记\n正文：甲的内容'],
       ]) {
         const task = start().then(() => false, error => error.message.includes('聊天文件已切换'));
@@ -177,7 +297,7 @@ async function run() {
         requests.shift()(reply);
         check(await task, '切换后拒绝旧请求');
         check(balance() === 88 && !iphoneGetTaobaoData().history.length
-          && !iphoneGetXhsData().notes.length, '新聊天不受污染');
+          && !iphoneGetXhsData().notes.length && !iphoneGetXhsData().hotBoard.topics.length, '新聊天不受污染');
       }
 
       const assessment = iphoneAssessWechatWallet().then(() => false, error => error.message.includes('零钱已变动'));

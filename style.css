@@ -8440,6 +8440,144 @@
   height: 26px;
 }
 
+/* ---------- 小红书搜索与剧情热搜 ---------- */
+.iphone-xhs__search {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: none;
+  flex-direction: column;
+  background: #fff;
+  color: #202124;
+  font-size: 15px;
+}
+
+.iphone-xhs__search.is-open {
+  display: flex;
+  animation: iphone-qqc-in 150ms ease-out;
+}
+
+.iphone-xhs__search button,
+.iphone-xhs__hot-link {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.iphone-xhs__hot-link:not([hidden]) {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 4px;
+  background: linear-gradient(100deg, #ffe9e7, #fff8f1);
+  color: #e92842;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.iphone-xhs__search button:active { opacity: .55; }
+.iphone-xhs__search [hidden], .iphone-xhs__hot-link[hidden] { display: none; }
+
+.iphone-xhs__search-bar,
+.iphone-xhs__search-bar > div,
+.iphone-xhs__search-head,
+.iphone-xhs__search-head strong,
+.iphone-xhs__search-tabs,
+.iphone-xhs__search-status,
+.iphone-xhs__hot-row {
+  display: flex;
+  align-items: center;
+}
+
+.iphone-xhs__search-bar {
+  flex: none;
+  gap: 10px;
+  margin: 0;
+  padding: 51px 15px 10px 10px;
+}
+
+.iphone-xhs__search-bar svg { display: block; width: 25px; height: 25px; }
+.iphone-xhs__search-bar button[type=submit] { font-weight: 600; color: #ed2340; }
+.iphone-xhs__search-bar > div {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  gap: 5px;
+  border-radius: 20px;
+  background: #f4f4f5;
+  color: #86878b;
+}
+.iphone-xhs__search-bar > div svg { width: 18px; height: 18px; }
+.iphone-xhs__search-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  outline: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  color: #17181a;
+  font: inherit;
+}
+
+.iphone-xhs__search .iphone-xhs__scroll { padding-bottom: 34px; }
+.iphone-xhs__search .iphone-xhs__scroll:not(.is-results) { background: #fff; }
+.iphone-xhs__search-history { padding: 8px 16px 14px; }
+.iphone-xhs__search-head { justify-content: space-between; }
+.iphone-xhs__search-head strong { font-size: 16px; }
+.iphone-xhs__search-head button { padding: 7px 0 7px 10px; color: #76777b; font-size: 13px; }
+.iphone-xhs__search-chips { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 7px; }
+.iphone-xhs__search-chips button {
+  overflow: hidden;
+  max-width: 100%;
+  padding: 6px 13px;
+  background: #f6f6f7;
+  border-radius: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.iphone-xhs__hot-board {
+  margin: 8px 12px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  background: linear-gradient(175deg, #ffe9e5, #fff7ee 48px, #fff 145px);
+}
+.iphone-xhs__hot-board strong { color: #e82c3c; font-size: 18px; gap: 4px; }
+.iphone-xhs__hot-board svg { width: 21px; height: 21px; }
+.iphone-xhs__search-hint { margin: 3px 0 9px; color: #886e69; font-size: 12px; }
+.iphone-xhs__search .iphone-xhs__hot-row { gap: 9px; width: 100%; height: 46px; text-align: left; }
+.iphone-xhs__hot-row b { flex: none; width: 21px; color: #93959b; font-style: italic; font-size: 17px; }
+.iphone-xhs__hot-row:nth-of-type(1) b { color: #ff2442; }
+.iphone-xhs__hot-row:nth-of-type(2) b { color: #ff652c; }
+.iphone-xhs__hot-row:nth-of-type(3) b { color: #f69922; }
+.iphone-xhs__hot-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; }
+.iphone-xhs__hot-row i {
+  flex: none;
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: #ff823a;
+  color: #fff;
+  font: 600 11px/15px system-ui;
+}
+.iphone-xhs__hot-row .iphone-xhs__hot-新 { background: #f74f84; }
+.iphone-xhs__hot-row .iphone-xhs__hot-爆 { background: #ed2138; }
+.iphone-xhs__hot-row .iphone-xhs__hot-沸 { background: #fa502d; }
+
+.iphone-xhs__search-tabs { justify-content: space-around; background: white; color: #757575; }
+.iphone-xhs__search-tabs button { padding: 9px 0; border-bottom: 2px solid transparent; }
+.iphone-xhs__search-tabs [aria-pressed=true] { color: #17181a; font-weight: 600; border-color: #ff2442; }
+.iphone-xhs__search-status { justify-content: space-between; padding: 0 14px; min-height: 40px; font-size: 12px; color: #717277; }
+.iphone-xhs__search-status button { flex: none; padding: 9px 0; color: #e92842; font-size: 14px; }
+
 /* ---------- 笔记详情（覆盖层） ---------- */
 .iphone-xhs__noteview {
   position: absolute;

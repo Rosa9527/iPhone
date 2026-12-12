@@ -27,6 +27,7 @@ const FILES = [
   'js/apps.js',
   'js/wechat.js',
   'js/xhs.js',
+  'js/xhs-search.js',
   'js/taobao.js',
   'js/phone.js',
   'js/sphere.js',
