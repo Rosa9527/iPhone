@@ -7874,7 +7874,7 @@
   overflow: hidden;
 }
 
-/* 封面：位图背景按款式类铺（.iphone-xhs__cover--c01…c16），宽高比由 JS 按图库
+/* 封面：位图背景按款式类铺（.iphone-xhs__cover--c01…c100），宽高比由 JS 按图库
    数据写在 style 上，长短交错才像真实信息流 */
 .iphone-xhs__card-cover {
   position: relative;
@@ -8357,6 +8357,238 @@
 
 .iphone-xhs__cover--c42 {
   background-image: url('assets/xhs-cover-42.jpg');
+}
+
+.iphone-xhs__cover--c43 {
+  background-image: url('assets/xhs-cover-43.jpg');
+}
+
+.iphone-xhs__cover--c44 {
+  background-image: url('assets/xhs-cover-44.jpg');
+}
+
+.iphone-xhs__cover--c45 {
+  background-image: url('assets/xhs-cover-45.jpg');
+}
+
+.iphone-xhs__cover--c46 {
+  background-image: url('assets/xhs-cover-46.jpg');
+}
+
+.iphone-xhs__cover--c47 {
+  background-image: url('assets/xhs-cover-47.jpg');
+}
+
+.iphone-xhs__cover--c48 {
+  background-image: url('assets/xhs-cover-48.jpg');
+}
+
+.iphone-xhs__cover--c49 {
+  background-image: url('assets/xhs-cover-49.jpg');
+}
+
+.iphone-xhs__cover--c50 {
+  background-image: url('assets/xhs-cover-50.jpg');
+}
+
+.iphone-xhs__cover--c51 {
+  background-image: url('assets/xhs-cover-51.jpg');
+}
+
+.iphone-xhs__cover--c52 {
+  background-image: url('assets/xhs-cover-52.jpg');
+}
+
+.iphone-xhs__cover--c53 {
+  background-image: url('assets/xhs-cover-53.jpg');
+}
+
+.iphone-xhs__cover--c54 {
+  background-image: url('assets/xhs-cover-54.jpg');
+}
+
+.iphone-xhs__cover--c55 {
+  background-image: url('assets/xhs-cover-55.jpg');
+}
+
+.iphone-xhs__cover--c56 {
+  background-image: url('assets/xhs-cover-56.jpg');
+}
+
+.iphone-xhs__cover--c57 {
+  background-image: url('assets/xhs-cover-57.jpg');
+}
+
+.iphone-xhs__cover--c58 {
+  background-image: url('assets/xhs-cover-58.jpg');
+}
+
+.iphone-xhs__cover--c59 {
+  background-image: url('assets/xhs-cover-59.jpg');
+}
+
+.iphone-xhs__cover--c60 {
+  background-image: url('assets/xhs-cover-60.jpg');
+}
+
+.iphone-xhs__cover--c61 {
+  background-image: url('assets/xhs-cover-61.jpg');
+}
+
+.iphone-xhs__cover--c62 {
+  background-image: url('assets/xhs-cover-62.jpg');
+}
+
+.iphone-xhs__cover--c63 {
+  background-image: url('assets/xhs-cover-63.jpg');
+}
+
+.iphone-xhs__cover--c64 {
+  background-image: url('assets/xhs-cover-64.jpg');
+}
+
+.iphone-xhs__cover--c65 {
+  background-image: url('assets/xhs-cover-65.jpg');
+}
+
+.iphone-xhs__cover--c66 {
+  background-image: url('assets/xhs-cover-66.jpg');
+}
+
+.iphone-xhs__cover--c67 {
+  background-image: url('assets/xhs-cover-67.jpg');
+}
+
+.iphone-xhs__cover--c68 {
+  background-image: url('assets/xhs-cover-68.jpg');
+}
+
+.iphone-xhs__cover--c69 {
+  background-image: url('assets/xhs-cover-69.jpg');
+}
+
+.iphone-xhs__cover--c70 {
+  background-image: url('assets/xhs-cover-70.jpg');
+}
+
+.iphone-xhs__cover--c71 {
+  background-image: url('assets/xhs-cover-71.jpg');
+}
+
+.iphone-xhs__cover--c72 {
+  background-image: url('assets/xhs-cover-72.jpg');
+}
+
+.iphone-xhs__cover--c73 {
+  background-image: url('assets/xhs-cover-73.jpg');
+}
+
+.iphone-xhs__cover--c74 {
+  background-image: url('assets/xhs-cover-74.jpg');
+}
+
+.iphone-xhs__cover--c75 {
+  background-image: url('assets/xhs-cover-75.jpg');
+}
+
+.iphone-xhs__cover--c76 {
+  background-image: url('assets/xhs-cover-76.jpg');
+}
+
+.iphone-xhs__cover--c77 {
+  background-image: url('assets/xhs-cover-77.jpg');
+}
+
+.iphone-xhs__cover--c78 {
+  background-image: url('assets/xhs-cover-78.jpg');
+}
+
+.iphone-xhs__cover--c79 {
+  background-image: url('assets/xhs-cover-79.jpg');
+}
+
+.iphone-xhs__cover--c80 {
+  background-image: url('assets/xhs-cover-80.jpg');
+}
+
+.iphone-xhs__cover--c81 {
+  background-image: url('assets/xhs-cover-81.jpg');
+}
+
+.iphone-xhs__cover--c82 {
+  background-image: url('assets/xhs-cover-82.jpg');
+}
+
+.iphone-xhs__cover--c83 {
+  background-image: url('assets/xhs-cover-83.jpg');
+}
+
+.iphone-xhs__cover--c84 {
+  background-image: url('assets/xhs-cover-84.jpg');
+}
+
+.iphone-xhs__cover--c85 {
+  background-image: url('assets/xhs-cover-85.jpg');
+}
+
+.iphone-xhs__cover--c86 {
+  background-image: url('assets/xhs-cover-86.jpg');
+}
+
+.iphone-xhs__cover--c87 {
+  background-image: url('assets/xhs-cover-87.jpg');
+}
+
+.iphone-xhs__cover--c88 {
+  background-image: url('assets/xhs-cover-88.jpg');
+}
+
+.iphone-xhs__cover--c89 {
+  background-image: url('assets/xhs-cover-89.jpg');
+}
+
+.iphone-xhs__cover--c90 {
+  background-image: url('assets/xhs-cover-90.jpg');
+}
+
+.iphone-xhs__cover--c91 {
+  background-image: url('assets/xhs-cover-91.jpg');
+}
+
+.iphone-xhs__cover--c92 {
+  background-image: url('assets/xhs-cover-92.jpg');
+}
+
+.iphone-xhs__cover--c93 {
+  background-image: url('assets/xhs-cover-93.jpg');
+}
+
+.iphone-xhs__cover--c94 {
+  background-image: url('assets/xhs-cover-94.jpg');
+}
+
+.iphone-xhs__cover--c95 {
+  background-image: url('assets/xhs-cover-95.jpg');
+}
+
+.iphone-xhs__cover--c96 {
+  background-image: url('assets/xhs-cover-96.jpg');
+}
+
+.iphone-xhs__cover--c97 {
+  background-image: url('assets/xhs-cover-97.jpg');
+}
+
+.iphone-xhs__cover--c98 {
+  background-image: url('assets/xhs-cover-98.jpg');
+}
+
+.iphone-xhs__cover--c99 {
+  background-image: url('assets/xhs-cover-99.jpg');
+}
+
+.iphone-xhs__cover--c100 {
+  background-image: url('assets/xhs-cover-100.jpg');
 }
 
 
@@ -10002,6 +10234,23 @@
   grid-template-columns: repeat(4, 1fr);
   gap: 7px;
   margin-bottom: 12px;
+}
+
+.iphone-xhs__compose-expand {
+  width: 100%;
+  padding: 7px;
+  margin: 0 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #f6f6f7;
+  color: #525257;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.iphone-xhs__compose-expand[hidden],
+.iphone-xhs__compose-cover[hidden] {
+  display: none;
 }
 
 .iphone-xhs__compose-cover {

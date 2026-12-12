@@ -518,16 +518,34 @@ function iphoneXhsCoverById(id) {
   return IPHONE_XHS_COVERS.find((cover) => cover.id === id) || null;
 }
 
-// 按题材挑封面：同题材里按种子（笔记 id / 标题）哈希稳定选一张；题材没命中就
-// 从整个图库挑——保证任何情况下都有图，且同一条笔记每次渲染都是同一张。
-function iphoneXhsPickCover(topic, seed) {
-  const want = String(topic || '').trim();
-  let pool = IPHONE_XHS_COVERS.filter((cover) => cover.topic === want);
-  if (!pool.length) pool = IPHONE_XHS_COVERS.slice();
+// 同一候选集合内按种子稳定选图。旧存档没有封面编号时沿用原来的 42 张映射。
+function iphoneXhsCoverFromPool(pool, seed) {
   const text = String(seed || '');
   let hash = 0;
   for (let i = 0; i < text.length; i += 1) hash = (hash * 131 + text.charCodeAt(i)) % 1000033;
   return pool[hash % pool.length];
+}
+
+// 仅在新笔记生成时选图，局部关键词比笼统的题材更具体，例如宠物里的猫和狗。
+function iphoneXhsPickCover(topic, seed, description = '', notes = []) {
+  const want = String(topic || '').trim();
+  const text = (want + ' ' + description).toLowerCase();
+  const matches = IPHONE_XHS_COVERS.filter(cover => cover.tags.split(' ').some(tag => text.includes(tag)));
+  const sameTopic = cover => cover.topic === want;
+  let pool = matches.filter(sameTopic);
+  // 旧版提示词没有夜市等新题材，标题或话题直接点名场景时也能用上新图。
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(cover => description.includes(cover.topic));
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(sameTopic);
+  if (!pool.length) pool = matches;
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(cover => text.includes(cover.topic));
+  if (!pool.length) pool = IPHONE_XHS_COVERS;
+
+  // 最近的封面最后再用。c08 和 c30 是同一张星空的两种裁切。
+  const key = id => id === 'c30' ? 'c08' : id;
+  const recent = notes.slice(-12).filter(n => !n.private && !iphoneXhsIsTextNote(n)).map(n => key(n.coverId));
+  const lastUse = cover => recent.lastIndexOf(key(cover.id));
+  const oldest = Math.min(...pool.map(lastUse));
+  return iphoneXhsCoverFromPool(pool.filter(cover => lastUse(cover) === oldest), seed);
 }
 
 // 笔记封面（含宽高比）：没存封面时按标题哈希现挑一张，展示永远有图。纯文字笔记
@@ -535,7 +553,7 @@ function iphoneXhsPickCover(topic, seed) {
 function iphoneXhsCoverFor(note) {
   if (iphoneXhsIsTextNote(note)) return null;
   const saved = note && note.coverId ? iphoneXhsCoverById(note.coverId) : null;
-  return saved || iphoneXhsPickCover('', `${note?.id || ''}${note?.title || ''}`);
+  return saved || iphoneXhsCoverFromPool(IPHONE_XHS_COVERS.slice(0, 42), `${note?.id || ''}${note?.title || ''}`);
 }
 
 function iphoneXhsCoverClass(cover) {
@@ -703,7 +721,7 @@ function iphoneXhsNoteMatchesChannel(note, channel) {
 const iphoneXhsPresetText = (value, legacy, fallback) => {
   if (typeof value !== 'string') return fallback;
   if (!value.trim()) return value;
-  return value.trim() === legacy.trim() ? fallback : value;
+  return legacy.some(text => value.trim() === text.trim()) ? fallback : value;
 };
 function iphoneGetXhsPreset() {
   const defaults = IPHONE_XHS_PRESET_DEFAULT;
@@ -716,8 +734,8 @@ function iphoneGetXhsPreset() {
   let historyFloors = Math.round(Number(raw.historyFloors));
   if (!Number.isFinite(historyFloors)) historyFloors = defaults.historyFloors;
   historyFloors = Math.min(50, Math.max(0, historyFloors));
-  const format = iphoneXhsPresetText(raw.format, IPHONE_XHS_NOTE_FORMAT_LEGACY, defaults.format);
-  const guidance = iphoneXhsPresetText(raw.guidance, IPHONE_XHS_NOTE_GUIDANCE_LEGACY, defaults.guidance);
+  const format = iphoneXhsPresetText(raw.format, [IPHONE_XHS_NOTE_FORMAT_LEGACY, IPHONE_XHS_NOTE_FORMAT_V110], defaults.format);
+  const guidance = iphoneXhsPresetText(raw.guidance, [IPHONE_XHS_NOTE_GUIDANCE_LEGACY], defaults.guidance);
   const replyGuidance = typeof raw.replyGuidance === 'string' ? raw.replyGuidance : defaults.replyGuidance;
   const replyFormat = typeof raw.replyFormat === 'string' ? raw.replyFormat : defaults.replyFormat;
   return { persona, worldBook, latestFloor, historyFloors, format, npcLogic, dialogueGuidance, guidance, replyGuidance, replyFormat };
@@ -882,7 +900,8 @@ async function iphoneGenerateXhsNotes(xhsScreen, keyword = '', isCurrent = () =>
       xhsId: item.xhsId, ip: item.ip, bio: item.bio,
     });
     if (!netizen) continue;
-    const cover = iphoneXhsPickCover(item.topic, `${item.title || ''}${netizen.id}`);
+    const description = [title, ...item.topics, query].join(' ');
+    const cover = iphoneXhsPickCover(item.topic, `${title}${netizen.id}`, description, fresh.notes);
     const note = iphoneNormalizeXhsNote({
       id: iphoneXhsGenId('n'),
       authorId: netizen.id,
@@ -2530,6 +2549,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     <div class="iphone-xhs__compose-body">
       <div class="iphone-xhs__compose-topics-bar" data-topics></div>
       <div class="iphone-xhs__compose-covers" data-covers></div>
+      <button type="button" class="iphone-xhs__compose-expand" aria-expanded="false"></button>
       <div class="iphone-xhs__compose-fields">
         <input class="iphone-xhs__compose-title" type="text" maxlength="${IPHONE_XHS_TITLE_CAP}" placeholder="填写标题会有更多赞哦～" autocomplete="off">
         <textarea class="iphone-xhs__compose-text" maxlength="${IPHONE_XHS_TEXT_CAP}" rows="6" placeholder="分享此刻的想法…"></textarea>
@@ -2541,23 +2561,21 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
         <span>仅自己可见</span>
         <i>${icons.lock}</i>
       </label>
-      <p class="iphone-xhs__compose-foot">默认发「不带图」的纯文字笔记（正文就是首图，真机的文字帖）；想配图就从下面图库里挑一张（42 张，与网友笔记同一套素材，可按题材筛选）。发布后可在「我」里看到，并同步进酒馆楼层的 [小红书笔记] 记录段。发布时按你的粉丝数给这条笔记起量（赞 / 藏），粉丝数也跟着涨；随后调一次对话 API 让网友来评论——粉丝越多，来评论区的人越多（勾选「仅自己可见」则不给互动、也不调）。</p>
+      <p class="iphone-xhs__compose-foot">默认发「不带图」的纯文字笔记（正文就是首图，真机的文字帖）；想配图就从上方图库里挑一张（${IPHONE_XHS_COVERS.length} 张，与网友笔记同一套素材，可按题材筛选）。发布后可在「我」里看到，并同步进酒馆楼层的 [小红书笔记] 记录段。发布时按你的粉丝数给这条笔记起量（赞 / 藏），粉丝数也跟着涨；随后调一次对话 API 让网友来评论——粉丝越多，来评论区的人越多（勾选「仅自己可见」则不给互动、也不调）。</p>
     </div>
   `;
 
-  // 封面选择：图库扩到 42 张后一次铺满会看花眼，加一排题材筛选（「全部」+ 图库
+  // 封面选择：一次铺满会看花眼，加一排题材筛选（「全部」+ 图库
   // 里出现过的题材，按首次出现顺序）。筛选只影响显示，选中的那张跨题材保留。
   // 第一格是「不带图」：不选任何封面，发一篇纯文字笔记（真机的文字帖）。
   // v0.42.0 起它也是**默认选中**的那一格——真机上发文字帖就是默认路径，想配图再
   // 从下面的图库挑一张；此前默认选的是图库第一张（美食封面）。
   const coversWrap = view.querySelector('[data-covers]');
+  const expand = view.querySelector('.iphone-xhs__compose-expand');
+  const body = view.querySelector('.iphone-xhs__compose-body');
   const topicsWrap = view.querySelector('[data-topics]');
   let coverId = '';
   let textOnly = true;
-  const coverTopics = [];
-  for (const cover of IPHONE_XHS_COVERS) {
-    if (!coverTopics.includes(cover.topic)) coverTopics.push(cover.topic);
-  }
 
   const noneBtn = document.createElement('button');
   noneBtn.type = 'button';
@@ -2569,6 +2587,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     textOnly = true;
     coverId = '';
     refreshCoverSelection();
+    collapseAfterPick();
   });
 
   const coverButtons = IPHONE_XHS_COVERS.map((cover) => {
@@ -2582,6 +2601,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
       textOnly = false;
       coverId = cover.id;
       refreshCoverSelection();
+      collapseAfterPick();
     });
     return btn;
   });
@@ -2593,13 +2613,34 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
   }
   refreshCoverSelection();
 
-  const applyTopicFilter = (topic) => {
-    for (const btn of coverButtons) {
-      btn.hidden = Boolean(topic) && btn.dataset.coverTopic !== topic;
+  // 默认三行（含「不带图」），避免 100 张图把正文输入框挤到页面最底下。
+  const featured = ['c05', 'c09', 'c14', 'c33', 'c44', 'c61', 'c72', 'c83', 'c86', 'c91', 'c99'];
+  function applyTopicFilter(topic, expanded = false) {
+    const preview = new Set(featured);
+    if (coverId && !preview.has(coverId)) {
+      preview.delete(featured[featured.length - 1]);
+      preview.add(coverId);
     }
-  };
+    for (const btn of coverButtons) {
+      btn.hidden = topic ? btn.dataset.coverTopic !== topic : !expanded && !preview.has(btn.dataset.coverId);
+    }
+    expand.hidden = Boolean(topic);
+    expand.setAttribute('aria-expanded', String(expanded));
+    expand.textContent = expanded ? '收起图库  ∧' : `展开全部 ${coverButtons.length} 张  ∨`;
+  }
 
-  for (const topic of ['全部', ...coverTopics]) {
+  function collapseAfterPick() {
+    if (expand.getAttribute('aria-expanded') === 'true') {
+      applyTopicFilter('');
+      body.scrollTop = 0;
+    }
+  }
+  expand.addEventListener('click', () => {
+    applyTopicFilter('', expand.getAttribute('aria-expanded') !== 'true');
+    body.scrollTop = 0;
+  });
+
+  for (const topic of ['全部', ...IPHONE_XHS_COVER_TOPICS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `iphone-xhs__compose-topics-chip${topic === '全部' ? ' is-active' : ''}`;
@@ -2732,6 +2773,8 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     textOnly = true;
     refreshCoverSelection();
     applyTopicFilter('');
+    body.scrollTop = 0;
+    topicsWrap.scrollLeft = 0;
     topicsWrap.querySelectorAll('.iphone-xhs__compose-topics-chip').forEach((el) => {
       el.classList.toggle('is-active', el.dataset.topic === '全部');
     });

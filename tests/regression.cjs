@@ -135,6 +135,60 @@ async function run() {
         ctx.chat = [];
       }
 
+      // 封面编号跨版本稳定，验证实际 CSS 图片可解码，包含三位数编号。
+      {
+        const app = buildXhsAppScreen();
+        document.body.appendChild(app);
+        app._openXhsCompose();
+        const view = app.querySelector('.iphone-xhs__compose');
+        const visible = () => [...view.querySelectorAll('[data-cover-topic]:not([hidden])')];
+        const click = selector => view.querySelector(selector).click();
+        const expand = '.iphone-xhs__compose-expand';
+        check(visible().length === 11 && view.querySelector('[data-cover-id=""]').classList.contains('is-active'), '发布默认三行且不带图');
+        click(expand);
+        const covers = visible();
+        check(covers.length === 100 && new Set(covers.map(el => el.dataset.coverId)).size === 100, '展开完整封面库');
+        const valid = await Promise.all(covers.map(async el => {
+          const cover = iphoneXhsCoverById(el.dataset.coverId);
+          const url = getComputedStyle(el).backgroundImage.match(/^url\("(.+)"\)$/)?.[1];
+          if (!url?.endsWith('/assets/xhs-cover-' + cover.id.slice(1) + '.jpg')) return false;
+          const img = new Image();
+          img.src = url;
+          await img.decode();
+          return Math.abs(img.naturalWidth / img.naturalHeight - cover.ratio) < 0.001;
+        }));
+        check(valid.every(Boolean), '100 张封面 CSS、文件和宽高比一致');
+        click('[data-cover-id="c100"]');
+        check(visible().length === 11 && visible().some(el => el.dataset.coverId === 'c100' && el.classList.contains('is-active')), '选图后收起并保留所选封面');
+        check(IPHONE_XHS_COVER_TOPICS.length === 16 && IPHONE_XHS_COVER_TOPICS.every(topic => {
+          click('[data-topic="' + topic + '"]');
+          return visible().length && visible().every(el => el.dataset.coverTopic === topic)
+            && iphoneGetXhsPreset().format.includes(topic);
+        }), '全部题材均能筛选并出现在默认生成格式中');
+        view.querySelector('.iphone-xhs__compose-title').value = '江边烟花';
+        view.querySelector('.iphone-xhs__compose-private input').checked = true;
+        click('.iphone-xhs__compose-pub');
+        const saved = iphoneGetXhsData().notes.at(-1);
+        check(iphoneXhsCoverFor(saved)?.id === 'c100' && iphoneXhsCoverFor({ ...saved, coverId: 'c08' }).id === 'c08',
+          '发布后保留新编号，旧笔记仍显示原封面');
+        const pick = iphoneXhsPickCover;
+        check(pick('宠物', 'x', '橘猫').tags.includes('猫') && pick('', 'x', '音乐节').topic === '演出'
+          && pick('探店', 'x', '奶茶').id === 'c61', '按标题和话题细分选图，缺少题材也可匹配');
+        check(pick('探店', 'x', '东门夜市开张').topic === '夜市', '旧预设报出笼统题材时识别夜市场景');
+        const first = pick('夜市', '相同种子');
+        check(pick('夜市', '相同种子', '', [{ authorId: '__me__', coverId: first.id }]).id !== first.id, '同题材尽量避开近期配图');
+        const preset = iphoneGetSettings().promptPresets.xhsNotes;
+        const before = preset.format;
+        preset.format = IPHONE_XHS_NOTE_FORMAT_V110;
+        check(iphoneGetXhsPreset().format.includes('节庆'), '旧版默认提示词可使用新图库');
+        preset.format = '自定义格式';
+        check(iphoneGetXhsPreset().format === preset.format, '保留自定义格式');
+        preset.format = before;
+        await iphoneQqFloorSyncChain;
+        app.remove();
+        ctx.chat = [];
+      }
+
       // 小红书剧情热搜、AI 搜索与离线检索。用可控的异步回复覆盖乱序及切换聊天。
       {
         const original = window.iphoneRequestChatCompletion;

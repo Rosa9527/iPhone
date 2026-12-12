@@ -1,11 +1,11 @@
 // ===== iPhone（悬浮球手机）index.js — 构建产物，勿手改 =====
-// 构建时间: 2026-12-12 14:56:29 · 文件数: 13 · 指纹: a091fd5b
+// 构建时间: 2026-12-12 15:13:36 · 文件数: 13 · 指纹: b216294d
 
 // ===== js/constants.js =====
 // ===== iPhone（悬浮球手机）全局常量 =====
 const IPHONE_MODULE_NAME = 'iPhone';
 const IPHONE_MODULE_DISPLAY_NAME = 'iPhone';
-const IPHONE_MODULE_VERSION = '1.1.0';
+const IPHONE_MODULE_VERSION = '1.1.1';
 
 // ---------- DOM ID ----------
 // 全部加 iphone- 前缀，避免与宿主（SillyTavern / TauriTavern）或其他扩展冲突。
@@ -548,7 +548,118 @@ const IPHONE_XHS_NOTE_GUIDANCE = `# 任务
 - 话题标签紧贴内容，2~4 个，用 # 开头。
 - 先是人，后是设定：不同网友的语气、关注点与生活方式要有明显差异——精致的人、糙快的人、抠门的人、爱较真的人，写出来的东西不该是一个味道。
 - 不出现编号、条目式播报或任何系统腔。`;
-const IPHONE_XHS_NOTE_FORMAT = '每篇笔记占一个区块，输出 1~3 个区块。每个区块按下面的字段逐行书写，完整示例（昵称、内容与数据仅示意，必须换成与当前剧情或世界观相关联的真实内容——直接相关 / 间接相关 / 背景与世界观三种写法都符合要求，示例本身只是一个格式样板）：\n\n'
+// 小红书笔记封面图库：模型在生成时报一个「题材」，插件从这里挑同题材的一张
+//（tags 是本地选图关键词，不发给模型）。ratio = 宽/高，瀑布流的
+// 卡片高度按它算，长短交错才像真实信息流。video = 这条封面按视频笔记处理，
+// 卡片右上角带半透明播放圆标（真机的视频卡都有）。
+const IPHONE_XHS_COVERS = Object.freeze([
+  { id: 'c01', topic: '美食', ratio: 0.75, video: true, tags: '轻食 沙拉 减脂餐' },
+  { id: 'c02', topic: '美食', ratio: 1, tags: '牛油果 早餐 早午餐' },
+  { id: 'c03', topic: '美食', ratio: 0.8, tags: '水果 草莓 酸奶' },
+  { id: 'c04', topic: '美食', ratio: 1, tags: '沙拉 蔬菜 减脂餐' },
+  { id: 'c05', topic: '宠物', ratio: 0.75, video: true, tags: '猫 狸花猫' },
+  { id: 'c06', topic: '宠物', ratio: 0.8, tags: '企鹅' },
+  { id: 'c07', topic: '旅行', ratio: 0.75, video: true, tags: '山谷 日出' },
+  { id: 'c08', topic: '旅行', ratio: 0.8, tags: '星空 银河 夜空' },
+  { id: 'c09', topic: '旅行', ratio: 1, tags: '湖泊 雪山' },
+  { id: 'c10', topic: '家居', ratio: 1, tags: '客厅 沙发 租房' },
+  { id: 'c11', topic: '家居', ratio: 0.8, video: true, tags: '客厅 装修' },
+  { id: 'c12', topic: '数码', ratio: 1, tags: '桌搭 显示器 电脑' },
+  { id: 'c13', topic: '数码', ratio: 1.3333, video: true, tags: '笔记本电脑 电脑' },
+  { id: 'c14', topic: '穿搭', ratio: 0.75, video: true, tags: '牛仔 外套' },
+  { id: 'c15', topic: '探店', ratio: 1.3333, tags: '餐厅 西餐' },
+  { id: 'c16', topic: '探店', ratio: 1, tags: '书店' },
+  // v0.36.0 扩库：c17 起新增 26 张，题材从 7 类铺到 10 类——补上小红书生态里
+  // 最高频的美妆 / 健身 / 学习（原来只能落到「随机挑一张」，图文容易对不上）。
+  { id: 'c17', topic: '美妆', ratio: 1, tags: '化妆刷 彩妆' },
+  { id: 'c18', topic: '美妆', ratio: 1, tags: '粉底 粉饼' },
+  { id: 'c19', topic: '美妆', ratio: 0.75, video: true, tags: '眼影 彩妆' },
+  { id: 'c20', topic: '健身', ratio: 1.3333, tags: '健身房 哑铃 力量' },
+  { id: 'c21', topic: '健身', ratio: 0.8, video: true, tags: '运动 健身房' },
+  { id: 'c22', topic: '健身', ratio: 1.3333, tags: '瑜伽 拉伸' },
+  { id: 'c23', topic: '学习', ratio: 1, tags: '写字 文具 钢笔' },
+  { id: 'c24', topic: '学习', ratio: 1.3333, tags: '读书 阅读' },
+  { id: 'c25', topic: '学习', ratio: 0.75, video: true, tags: '图书馆 书架' },
+  { id: 'c26', topic: '宠物', ratio: 0.75, tags: '猫 墨镜' },
+  { id: 'c27', topic: '宠物', ratio: 0.8, tags: '猫 小猫' },
+  { id: 'c28', topic: '宠物', ratio: 1.3333, video: true, tags: '狗 汪星人' },
+  { id: 'c29', topic: '旅行', ratio: 1.3333, tags: '海边 沙滩 大海' },
+  { id: 'c30', topic: '旅行', ratio: 1.3333, video: true, tags: '星空 银河 夜空' },
+  { id: 'c31', topic: '旅行', ratio: 1.3333, tags: '沙漠 峡谷' },
+  { id: 'c32', topic: '家居', ratio: 1, tags: '椅子 装修' },
+  { id: 'c33', topic: '家居', ratio: 1, tags: '客厅 租房' },
+  { id: 'c34', topic: '家居', ratio: 1, video: true, tags: '沙发 抱枕' },
+  { id: 'c35', topic: '数码', ratio: 1.3333, video: true, tags: '笔记本电脑 游戏本' },
+  { id: 'c36', topic: '数码', ratio: 1, tags: '耳机 降噪' },
+  { id: 'c37', topic: '数码', ratio: 0.8, video: true, tags: '相机 镜头' },
+  { id: 'c38', topic: '穿搭', ratio: 0.75, video: true, tags: '牛仔 搭配' },
+  { id: 'c39', topic: '穿搭', ratio: 1.3333, tags: '衣橱 衬衫' },
+  { id: 'c40', topic: '探店', ratio: 0.8, video: true, tags: '咖啡 冰拿铁' },
+  { id: 'c41', topic: '美食', ratio: 0.75, tags: '松饼 早餐 甜点' },
+  { id: 'c42', topic: '美食', ratio: 1, tags: '披萨 比萨' },
+  // c43 起的摄影师与原图链接见 COVER-SOURCES.md。
+  { id: 'c43', topic: '美食', ratio: 1.3333, tags: '包子 小笼包 灌汤包 点心' },
+  { id: 'c44', topic: '美食', ratio: 0.75, tags: '拉面 日料 面条 宵夜' },
+  { id: 'c45', topic: '美食', ratio: 1.3333, tags: '饺子 煎饺 水饺' },
+  { id: 'c46', topic: '美食', ratio: 1.3333, tags: '家常菜 聚餐 团圆饭 中餐' },
+  { id: 'c47', topic: '宠物', ratio: 0.75, tags: '猫 奶牛猫' },
+  { id: 'c48', topic: '宠物', ratio: 1.3333, tags: '猫 橘猫' },
+  { id: 'c49', topic: '宠物', ratio: 0.75, tags: '狗 小狗 汪星人' },
+  { id: 'c50', topic: '旅行', ratio: 0.75, tags: '北京 天坛' },
+  { id: 'c51', topic: '旅行', ratio: 1.3333, tags: '长城 北京' },
+  { id: 'c52', topic: '旅行', ratio: 0.75, tags: '日本 京都 小巷' },
+  { id: 'c53', topic: '家居', ratio: 1.3333, tags: '卧室 床品' },
+  { id: 'c54', topic: '家居', ratio: 1.3333, tags: '卧室 书桌 房间' },
+  { id: 'c55', topic: '数码', ratio: 0.75, tags: '手机 平板 苹果 iphone ipad' },
+  { id: 'c56', topic: '数码', ratio: 1.3333, tags: '电竞 电脑 主机 显卡 游戏' },
+  { id: 'c57', topic: '穿搭', ratio: 0.75, tags: '长裙 裙子 皮鞋 白裙' },
+  { id: 'c58', topic: '穿搭', ratio: 0.75, tags: '短裙 靴子 裙子 黑裙' },
+  { id: 'c59', topic: '穿搭', ratio: 0.75, tags: '球鞋 运动鞋 鞋子' },
+  { id: 'c60', topic: '穿搭', ratio: 0.75, tags: '秋装 秋日 棕色' },
+  { id: 'c61', topic: '探店', ratio: 0.75, tags: '奶茶 珍珠奶茶 茶饮' },
+  { id: 'c62', topic: '探店', ratio: 0.75, tags: '咖啡 拿铁' },
+  { id: 'c63', topic: '探店', ratio: 0.75, tags: '咖啡馆 咖啡厅' },
+  { id: 'c64', topic: '探店', ratio: 1.3333, tags: '甜品 蛋糕 甜点 下午茶' },
+  { id: 'c65', topic: '探店', ratio: 0.75, tags: '餐厅 咖啡馆 咖啡厅' },
+  { id: 'c66', topic: '美妆', ratio: 1.3333, tags: '唇膏 口红 唇釉' },
+  { id: 'c67', topic: '美妆', ratio: 0.75, tags: '美甲 指甲' },
+  { id: 'c68', topic: '美妆', ratio: 1.3333, tags: '护肤 防晒 乳液' },
+  { id: 'c69', topic: '健身', ratio: 0.75, tags: '跑步 晨跑 夜跑 慢跑' },
+  { id: 'c70', topic: '健身', ratio: 1.3333, tags: '篮球 球场' },
+  { id: 'c71', topic: '健身', ratio: 0.75, tags: '骑行 单车 自行车' },
+  { id: 'c72', topic: '学习', ratio: 1.3333, tags: '考试 复习 备考 笔记' },
+  { id: 'c73', topic: '学习', ratio: 0.75, tags: '自习 复习 考研' },
+  { id: 'c74', topic: '学习', ratio: 0.75, tags: '图书馆 自习室 校园' },
+  { id: 'c75', topic: '城市', ratio: 0.75, tags: '上海 陆家嘴 外滩 东方明珠' },
+  { id: 'c76', topic: '城市', ratio: 0.75, tags: '老街 建筑 洋房' },
+  { id: 'c77', topic: '城市', ratio: 0.75, tags: '街拍 夜景 霓虹' },
+  { id: 'c78', topic: '城市', ratio: 0.75, tags: '高楼 天际线 摩天楼' },
+  { id: 'c79', topic: '城市', ratio: 0.75, tags: '街景 路灯 夜色 夜景' },
+  { id: 'c80', topic: '城市', ratio: 0.75, tags: '通勤 堵车 马路' },
+  { id: 'c81', topic: '夜市', ratio: 0.75, tags: '夜市入口 饶河 台湾' },
+  { id: 'c82', topic: '夜市', ratio: 1.3333, tags: '小摊 大排档 路边摊 小吃' },
+  { id: 'c83', topic: '夜市', ratio: 0.75, tags: '逛夜市 人潮 夜市人' },
+  { id: 'c84', topic: '夜市', ratio: 1.3333, tags: '烧烤 海鲜 烤串' },
+  { id: 'c85', topic: '演出', ratio: 1.3333, tags: '演唱会 舞台 追星' },
+  { id: 'c86', topic: '演出', ratio: 1.3333, tags: '音乐节 乐队 音乐会' },
+  { id: 'c87', topic: '演出', ratio: 1.3333, tags: '现场 演唱会 追星' },
+  { id: 'c88', topic: '演出', ratio: 1.3333, tags: '舞台 音乐节 乐队' },
+  { id: 'c89', topic: '花草', ratio: 0.75, tags: '三角梅 鲜花' },
+  { id: 'c90', topic: '花草', ratio: 0.75, tags: '小黄花 菊花 野花' },
+  { id: 'c91', topic: '花草', ratio: 1.3333, tags: '樱花 赏花 花海 春游' },
+  { id: 'c92', topic: '花草', ratio: 0.75, tags: '花朵 鲜花' },
+  { id: 'c93', topic: '手工', ratio: 1.3333, tags: '陶艺 陶瓷 手作' },
+  { id: 'c94', topic: '手工', ratio: 0.75, tags: '陶艺 杯子 陶器' },
+  { id: 'c95', topic: '手工', ratio: 0.75, tags: '编织 针织 织毛衣' },
+  { id: 'c96', topic: '手工', ratio: 1.3333, tags: '毛线 编织 钩针' },
+  { id: 'c97', topic: '节庆', ratio: 1.3333, tags: '灯笼 灯会 元宵 花灯' },
+  { id: 'c98', topic: '节庆', ratio: 0.75, tags: '春节 过年 新年' },
+  { id: 'c99', topic: '节庆', ratio: 0.75, tags: '烟花 烟火 跨年' },
+  { id: 'c100', topic: '节庆', ratio: 1.3333, tags: '烟花 焰火 跨年' },
+]);
+const IPHONE_XHS_COVER_TOPICS = [...new Set(IPHONE_XHS_COVERS.map(cover => cover.topic))];
+
+const IPHONE_XHS_NOTE_FORMAT_V110 = '每篇笔记占一个区块，输出 1~3 个区块。每个区块按下面的字段逐行书写，完整示例（昵称、内容与数据仅示意，必须换成与当前剧情或世界观相关联的真实内容——直接相关 / 间接相关 / 背景与世界观三种写法都符合要求，示例本身只是一个格式样板）：\n\n'
   + '昵称：小鹿今天吃什么\n'
   + '小红书号：lulu_eats\n'
   + 'IP：上海\n'
@@ -580,6 +691,11 @@ const IPHONE_XHS_NOTE_FORMAT = '每篇笔记占一个区块，输出 1~3 个区�
   + '作者回复写作「作者昵称 回复 评论人：内容」。评论人可以是已有网友，也可以是新网友（会自动收进网友池）。'
   + '点赞高的笔记多写几条、凑不够热度的小笔记写三四条即可，但每篇都不能只写一条。\n'
   + '只输出符合格式的笔记区块，不要输出任何解释、旁白或格式以外的文字。';
+// 保留旧默认原文，升级时只更新未被玩家改写的格式预设。
+const IPHONE_XHS_NOTE_FORMAT = IPHONE_XHS_NOTE_FORMAT_V110.replace(
+  '美食、宠物、旅行、家居、数码、穿搭、探店、美妆、健身、学习。',
+  IPHONE_XHS_COVER_TOPICS.join('、') + '。',
+);
 // v0.38.0 ~ v0.40.0 发布的默认写作指导与输出格式（v0.41.0 把评论条数从 1~3 放宽到 3~7
 // 时，这两段里所有涉及条数的句子都跟着改写了）。提示词预设的存档是「整份冻结」的：玩家
 // 只要在旧版设置页里改动过任何一项（哪怕只是拨一下世界书开关），当时的整份默认文案——
@@ -699,56 +815,6 @@ const IPHONE_XHS_GENDERS = Object.freeze([
 const IPHONE_XHS_AGE_MAX = 120;
 // 小红书「我」的头像款式：v0.31.0 起与 QQ / 微信共用同一份款式表
 //（IPHONE_ME_AVATAR_PRESETS，见上方「内置头像款式」段），不再是独立的一套。
-// 小红书笔记封面图库：模型在生成时报一个「题材」，插件从这里挑同题材的一张
-//（未命中题材就按哈希随便挑一张），保证图文题材相符。ratio = 宽/高，瀑布流的
-// 卡片高度按它算，长短交错才像真实信息流。video = 这条封面按视频笔记处理，
-// 卡片右上角带半透明播放圆标（真机的视频卡都有）。
-const IPHONE_XHS_COVERS = Object.freeze([
-  { id: 'c01', topic: '美食', ratio: 0.75, video: true },
-  { id: 'c02', topic: '美食', ratio: 1 },
-  { id: 'c03', topic: '美食', ratio: 0.8 },
-  { id: 'c04', topic: '美食', ratio: 1 },
-  { id: 'c05', topic: '宠物', ratio: 0.75, video: true },
-  { id: 'c06', topic: '宠物', ratio: 0.8 },
-  { id: 'c07', topic: '旅行', ratio: 0.75, video: true },
-  { id: 'c08', topic: '旅行', ratio: 0.8 },
-  { id: 'c09', topic: '旅行', ratio: 1 },
-  { id: 'c10', topic: '家居', ratio: 1 },
-  { id: 'c11', topic: '家居', ratio: 0.8, video: true },
-  { id: 'c12', topic: '数码', ratio: 1 },
-  { id: 'c13', topic: '数码', ratio: 1.3333, video: true },
-  { id: 'c14', topic: '穿搭', ratio: 0.75, video: true },
-  { id: 'c15', topic: '探店', ratio: 1.3333 },
-  { id: 'c16', topic: '探店', ratio: 1 },
-  // v0.36.0 扩库：c17 起新增 26 张，题材从 7 类铺到 11 类——补上小红书生态里
-  // 最高频的美妆 / 健身 / 学习（原来只能落到「随机挑一张」，图文容易对不上）。
-  { id: 'c17', topic: '美妆', ratio: 1 },
-  { id: 'c18', topic: '美妆', ratio: 1 },
-  { id: 'c19', topic: '美妆', ratio: 0.75, video: true },
-  { id: 'c20', topic: '健身', ratio: 1.3333 },
-  { id: 'c21', topic: '健身', ratio: 0.8, video: true },
-  { id: 'c22', topic: '健身', ratio: 1.3333 },
-  { id: 'c23', topic: '学习', ratio: 1 },
-  { id: 'c24', topic: '学习', ratio: 1.3333 },
-  { id: 'c25', topic: '学习', ratio: 0.75, video: true },
-  { id: 'c26', topic: '宠物', ratio: 0.75 },
-  { id: 'c27', topic: '宠物', ratio: 0.8 },
-  { id: 'c28', topic: '宠物', ratio: 1.3333, video: true },
-  { id: 'c29', topic: '旅行', ratio: 1.3333 },
-  { id: 'c30', topic: '旅行', ratio: 1.3333, video: true },
-  { id: 'c31', topic: '旅行', ratio: 1.3333 },
-  { id: 'c32', topic: '家居', ratio: 1 },
-  { id: 'c33', topic: '家居', ratio: 1 },
-  { id: 'c34', topic: '家居', ratio: 1, video: true },
-  { id: 'c35', topic: '数码', ratio: 1.3333, video: true },
-  { id: 'c36', topic: '数码', ratio: 1 },
-  { id: 'c37', topic: '数码', ratio: 0.8, video: true },
-  { id: 'c38', topic: '穿搭', ratio: 0.75, video: true },
-  { id: 'c39', topic: '穿搭', ratio: 1.3333 },
-  { id: 'c40', topic: '探店', ratio: 0.8, video: true },
-  { id: 'c41', topic: '美食', ratio: 0.75 },
-  { id: 'c42', topic: '美食', ratio: 1 },
-]);
 // 首页顶部的主频道（关注 / 发现）与「发现」下的题材横滑条（对照真实小红书首屏）：
 // 推荐 = 全部笔记；其余按话题与标题关键词过滤（见 iphoneXhsNoteMatchesChannel）。
 const IPHONE_XHS_CHANNELS = Object.freeze(['推荐', 'RED', '热点', '直播', '短剧', '穿搭']);
@@ -14742,16 +14808,34 @@ function iphoneXhsCoverById(id) {
   return IPHONE_XHS_COVERS.find((cover) => cover.id === id) || null;
 }
 
-// 按题材挑封面：同题材里按种子（笔记 id / 标题）哈希稳定选一张；题材没命中就
-// 从整个图库挑——保证任何情况下都有图，且同一条笔记每次渲染都是同一张。
-function iphoneXhsPickCover(topic, seed) {
-  const want = String(topic || '').trim();
-  let pool = IPHONE_XHS_COVERS.filter((cover) => cover.topic === want);
-  if (!pool.length) pool = IPHONE_XHS_COVERS.slice();
+// 同一候选集合内按种子稳定选图。旧存档没有封面编号时沿用原来的 42 张映射。
+function iphoneXhsCoverFromPool(pool, seed) {
   const text = String(seed || '');
   let hash = 0;
   for (let i = 0; i < text.length; i += 1) hash = (hash * 131 + text.charCodeAt(i)) % 1000033;
   return pool[hash % pool.length];
+}
+
+// 仅在新笔记生成时选图，局部关键词比笼统的题材更具体，例如宠物里的猫和狗。
+function iphoneXhsPickCover(topic, seed, description = '', notes = []) {
+  const want = String(topic || '').trim();
+  const text = (want + ' ' + description).toLowerCase();
+  const matches = IPHONE_XHS_COVERS.filter(cover => cover.tags.split(' ').some(tag => text.includes(tag)));
+  const sameTopic = cover => cover.topic === want;
+  let pool = matches.filter(sameTopic);
+  // 旧版提示词没有夜市等新题材，标题或话题直接点名场景时也能用上新图。
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(cover => description.includes(cover.topic));
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(sameTopic);
+  if (!pool.length) pool = matches;
+  if (!pool.length) pool = IPHONE_XHS_COVERS.filter(cover => text.includes(cover.topic));
+  if (!pool.length) pool = IPHONE_XHS_COVERS;
+
+  // 最近的封面最后再用。c08 和 c30 是同一张星空的两种裁切。
+  const key = id => id === 'c30' ? 'c08' : id;
+  const recent = notes.slice(-12).filter(n => !n.private && !iphoneXhsIsTextNote(n)).map(n => key(n.coverId));
+  const lastUse = cover => recent.lastIndexOf(key(cover.id));
+  const oldest = Math.min(...pool.map(lastUse));
+  return iphoneXhsCoverFromPool(pool.filter(cover => lastUse(cover) === oldest), seed);
 }
 
 // 笔记封面（含宽高比）：没存封面时按标题哈希现挑一张，展示永远有图。纯文字笔记
@@ -14759,7 +14843,7 @@ function iphoneXhsPickCover(topic, seed) {
 function iphoneXhsCoverFor(note) {
   if (iphoneXhsIsTextNote(note)) return null;
   const saved = note && note.coverId ? iphoneXhsCoverById(note.coverId) : null;
-  return saved || iphoneXhsPickCover('', `${note?.id || ''}${note?.title || ''}`);
+  return saved || iphoneXhsCoverFromPool(IPHONE_XHS_COVERS.slice(0, 42), `${note?.id || ''}${note?.title || ''}`);
 }
 
 function iphoneXhsCoverClass(cover) {
@@ -14927,7 +15011,7 @@ function iphoneXhsNoteMatchesChannel(note, channel) {
 const iphoneXhsPresetText = (value, legacy, fallback) => {
   if (typeof value !== 'string') return fallback;
   if (!value.trim()) return value;
-  return value.trim() === legacy.trim() ? fallback : value;
+  return legacy.some(text => value.trim() === text.trim()) ? fallback : value;
 };
 function iphoneGetXhsPreset() {
   const defaults = IPHONE_XHS_PRESET_DEFAULT;
@@ -14940,8 +15024,8 @@ function iphoneGetXhsPreset() {
   let historyFloors = Math.round(Number(raw.historyFloors));
   if (!Number.isFinite(historyFloors)) historyFloors = defaults.historyFloors;
   historyFloors = Math.min(50, Math.max(0, historyFloors));
-  const format = iphoneXhsPresetText(raw.format, IPHONE_XHS_NOTE_FORMAT_LEGACY, defaults.format);
-  const guidance = iphoneXhsPresetText(raw.guidance, IPHONE_XHS_NOTE_GUIDANCE_LEGACY, defaults.guidance);
+  const format = iphoneXhsPresetText(raw.format, [IPHONE_XHS_NOTE_FORMAT_LEGACY, IPHONE_XHS_NOTE_FORMAT_V110], defaults.format);
+  const guidance = iphoneXhsPresetText(raw.guidance, [IPHONE_XHS_NOTE_GUIDANCE_LEGACY], defaults.guidance);
   const replyGuidance = typeof raw.replyGuidance === 'string' ? raw.replyGuidance : defaults.replyGuidance;
   const replyFormat = typeof raw.replyFormat === 'string' ? raw.replyFormat : defaults.replyFormat;
   return { persona, worldBook, latestFloor, historyFloors, format, npcLogic, dialogueGuidance, guidance, replyGuidance, replyFormat };
@@ -15106,7 +15190,8 @@ async function iphoneGenerateXhsNotes(xhsScreen, keyword = '', isCurrent = () =>
       xhsId: item.xhsId, ip: item.ip, bio: item.bio,
     });
     if (!netizen) continue;
-    const cover = iphoneXhsPickCover(item.topic, `${item.title || ''}${netizen.id}`);
+    const description = [title, ...item.topics, query].join(' ');
+    const cover = iphoneXhsPickCover(item.topic, `${title}${netizen.id}`, description, fresh.notes);
     const note = iphoneNormalizeXhsNote({
       id: iphoneXhsGenId('n'),
       authorId: netizen.id,
@@ -16754,6 +16839,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     <div class="iphone-xhs__compose-body">
       <div class="iphone-xhs__compose-topics-bar" data-topics></div>
       <div class="iphone-xhs__compose-covers" data-covers></div>
+      <button type="button" class="iphone-xhs__compose-expand" aria-expanded="false"></button>
       <div class="iphone-xhs__compose-fields">
         <input class="iphone-xhs__compose-title" type="text" maxlength="${IPHONE_XHS_TITLE_CAP}" placeholder="填写标题会有更多赞哦～" autocomplete="off">
         <textarea class="iphone-xhs__compose-text" maxlength="${IPHONE_XHS_TEXT_CAP}" rows="6" placeholder="分享此刻的想法…"></textarea>
@@ -16765,23 +16851,21 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
         <span>仅自己可见</span>
         <i>${icons.lock}</i>
       </label>
-      <p class="iphone-xhs__compose-foot">默认发「不带图」的纯文字笔记（正文就是首图，真机的文字帖）；想配图就从下面图库里挑一张（42 张，与网友笔记同一套素材，可按题材筛选）。发布后可在「我」里看到，并同步进酒馆楼层的 [小红书笔记] 记录段。发布时按你的粉丝数给这条笔记起量（赞 / 藏），粉丝数也跟着涨；随后调一次对话 API 让网友来评论——粉丝越多，来评论区的人越多（勾选「仅自己可见」则不给互动、也不调）。</p>
+      <p class="iphone-xhs__compose-foot">默认发「不带图」的纯文字笔记（正文就是首图，真机的文字帖）；想配图就从上方图库里挑一张（${IPHONE_XHS_COVERS.length} 张，与网友笔记同一套素材，可按题材筛选）。发布后可在「我」里看到，并同步进酒馆楼层的 [小红书笔记] 记录段。发布时按你的粉丝数给这条笔记起量（赞 / 藏），粉丝数也跟着涨；随后调一次对话 API 让网友来评论——粉丝越多，来评论区的人越多（勾选「仅自己可见」则不给互动、也不调）。</p>
     </div>
   `;
 
-  // 封面选择：图库扩到 42 张后一次铺满会看花眼，加一排题材筛选（「全部」+ 图库
+  // 封面选择：一次铺满会看花眼，加一排题材筛选（「全部」+ 图库
   // 里出现过的题材，按首次出现顺序）。筛选只影响显示，选中的那张跨题材保留。
   // 第一格是「不带图」：不选任何封面，发一篇纯文字笔记（真机的文字帖）。
   // v0.42.0 起它也是**默认选中**的那一格——真机上发文字帖就是默认路径，想配图再
   // 从下面的图库挑一张；此前默认选的是图库第一张（美食封面）。
   const coversWrap = view.querySelector('[data-covers]');
+  const expand = view.querySelector('.iphone-xhs__compose-expand');
+  const body = view.querySelector('.iphone-xhs__compose-body');
   const topicsWrap = view.querySelector('[data-topics]');
   let coverId = '';
   let textOnly = true;
-  const coverTopics = [];
-  for (const cover of IPHONE_XHS_COVERS) {
-    if (!coverTopics.includes(cover.topic)) coverTopics.push(cover.topic);
-  }
 
   const noneBtn = document.createElement('button');
   noneBtn.type = 'button';
@@ -16793,6 +16877,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     textOnly = true;
     coverId = '';
     refreshCoverSelection();
+    collapseAfterPick();
   });
 
   const coverButtons = IPHONE_XHS_COVERS.map((cover) => {
@@ -16806,6 +16891,7 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
       textOnly = false;
       coverId = cover.id;
       refreshCoverSelection();
+      collapseAfterPick();
     });
     return btn;
   });
@@ -16817,13 +16903,34 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
   }
   refreshCoverSelection();
 
-  const applyTopicFilter = (topic) => {
-    for (const btn of coverButtons) {
-      btn.hidden = Boolean(topic) && btn.dataset.coverTopic !== topic;
+  // 默认三行（含「不带图」），避免 100 张图把正文输入框挤到页面最底下。
+  const featured = ['c05', 'c09', 'c14', 'c33', 'c44', 'c61', 'c72', 'c83', 'c86', 'c91', 'c99'];
+  function applyTopicFilter(topic, expanded = false) {
+    const preview = new Set(featured);
+    if (coverId && !preview.has(coverId)) {
+      preview.delete(featured[featured.length - 1]);
+      preview.add(coverId);
     }
-  };
+    for (const btn of coverButtons) {
+      btn.hidden = topic ? btn.dataset.coverTopic !== topic : !expanded && !preview.has(btn.dataset.coverId);
+    }
+    expand.hidden = Boolean(topic);
+    expand.setAttribute('aria-expanded', String(expanded));
+    expand.textContent = expanded ? '收起图库  ∧' : `展开全部 ${coverButtons.length} 张  ∨`;
+  }
 
-  for (const topic of ['全部', ...coverTopics]) {
+  function collapseAfterPick() {
+    if (expand.getAttribute('aria-expanded') === 'true') {
+      applyTopicFilter('');
+      body.scrollTop = 0;
+    }
+  }
+  expand.addEventListener('click', () => {
+    applyTopicFilter('', expand.getAttribute('aria-expanded') !== 'true');
+    body.scrollTop = 0;
+  });
+
+  for (const topic of ['全部', ...IPHONE_XHS_COVER_TOPICS]) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `iphone-xhs__compose-topics-chip${topic === '全部' ? ' is-active' : ''}`;
@@ -16956,6 +17063,8 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     textOnly = true;
     refreshCoverSelection();
     applyTopicFilter('');
+    body.scrollTop = 0;
+    topicsWrap.scrollLeft = 0;
     topicsWrap.querySelectorAll('.iphone-xhs__compose-topics-chip').forEach((el) => {
       el.classList.toggle('is-active', el.dataset.topic === '全部');
     });
