@@ -317,6 +317,7 @@ async function iphoneTaobaoCollectContext(preset) {
 // 名单（避免反复推同几件）+ 世界书 + 酒馆最近楼层 + 生成指导与输出格式；user
 // 下达生成指令。返回新建的商品数组（已写回数据）。
 async function iphoneGenerateTaobaoProducts(taobaoScreen, keyword) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetTaobaoData();
   const preset = iphoneGetTaobaoPreset();
@@ -381,10 +382,12 @@ async function iphoneGenerateTaobaoProducts(taobaoScreen, keyword) {
   const userContent = query
     ? `请根据以上信息，为淘宝生成与搜索词「${query}」相关的商品（1~6 个）。`
     : `请根据以上信息，为淘宝首页生成新的推荐商品（1~6 个）。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const parsed = iphoneParseTaobaoProductsReply(reply);
   if (!parsed.length) {
@@ -557,15 +560,7 @@ function iphoneSyncTaobaoOrdersFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新淘宝订单段到 iPhone_Message 楼层（${data.orders.length} 笔订单）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步淘宝订单到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步淘宝订单到 iPhone_Message 楼层失败');
 }
 
 // ---------- 购买（扣微信零钱） ----------

@@ -770,6 +770,7 @@ async function iphoneXhsCollectContext(preset) {
 // 差别：名单里给的是「已有网友」，模型可以复用熟面孔，也可以现场发明新网友。
 // 返回新建的笔记数组（已写回数据）。
 async function iphoneGenerateXhsNotes(xhsScreen) {
+  const checkChat = iphoneCaptureChat();
   const data = iphoneGetXhsData();
   const settings = iphoneGetSettings();
   const preset = iphoneGetXhsPreset();
@@ -825,10 +826,12 @@ async function iphoneGenerateXhsNotes(xhsScreen) {
     + `每篇都要与当前剧情或世界观设定相关联——直接相关 / 间接相关 / 背景与世界观三种写法里选一种，几篇之间分散开。`
     + `每篇的评论区都要写 ${IPHONE_XHS_NOTE_COMMENTS_MIN}~${IPHONE_XHS_NOTE_COMMENTS_MAX} 条评论（这个条数覆盖写作指导与格式说明里的条数限制）：`
     + `点赞高的笔记多写几条、冷门的少写几条，几篇之间条数错开，不要每篇都一样。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const parsed = iphoneParseXhsNotesReply(reply);
   if (!parsed.length) {
@@ -907,6 +910,7 @@ async function iphoneGenerateXhsNotes(xhsScreen) {
 // `<xhs_note>` 段的介绍语与解析兜底——玩家留言时解析失败整段兜底成作者的一条回复，
 // 玩家自己发的笔记不做这种兜底（那等于替玩家发言），解析不了就抛错交给调用方提示。
 async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } = {}) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetXhsData();
   const post = data.notes.find((n) => n.id === note?.id) || note;
@@ -1008,10 +1012,12 @@ async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } 
   const userContent = published
     ? `${playerDesc}刚刚发布了这篇笔记（作者就是 TA 本人），请根据以上信息生成新的网友评论。`
     : `${playerDesc}在这篇笔记的评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const existingKeys = new Set();
   for (const c of post.comments) {
@@ -1221,15 +1227,7 @@ function iphoneSyncXhsNotesFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新小红书笔记段到 iPhone_Message 楼层（${data.notes.length} 篇笔记）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步小红书笔记到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步小红书笔记到 iPhone_Message 楼层失败');
 }
 
 // ---------- 头像选择浮层（小红书版） ----------
@@ -1802,7 +1800,9 @@ function iphoneXhsBuildNoteView({ icons, screen, onClose, onChanged }) {
     render();
     onChanged?.();
     try {
+      const checkChat = iphoneCaptureChat();
       const created = await iphoneGenerateXhsComments(target, screen);
+      checkChat();
       const data = iphoneGetXhsData();
       const t2 = data.notes.find((n) => n.id === note.id);
       if (!t2) throw new Error('这篇笔记已经不在了');
@@ -2571,7 +2571,9 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
       detail: `已发布（赞 ${iphoneXhsFormatCount(iphoneXhsLikeCount(note))} · 藏 ${iphoneXhsFormatCount(iphoneXhsCollectCount(note))}），网友评论生成中…`,
     }));
     try {
+      const checkChat = iphoneCaptureChat();
       const created = await iphoneGenerateXhsComments(note, screen, { published: true });
+      checkChat();
       const fresh = iphoneGetXhsData();
       const target = fresh.notes.find((n) => n.id === note.id);
       // 等 API 期间笔记被删掉了（「不喜欢」）：什么也不做，评论随笔记一起没了

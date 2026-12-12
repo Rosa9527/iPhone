@@ -305,6 +305,20 @@ function iphoneGetChatSessionKey() {
   return characterId ? `c${characterId}` : 'local';
 }
 
+// 同一角色可以有多份聊天。元数据引用兜底没有 chatId 的宿主，事件代数识别 A → B → A。
+let iphoneChatGeneration = 0;
+function iphoneCaptureChat() {
+  const generation = iphoneChatGeneration;
+  const key = iphoneGetChatSessionKey();
+  const metadata = iphoneGetChatMetadata(true);
+  return () => {
+    if (generation !== iphoneChatGeneration || key !== iphoneGetChatSessionKey()
+        || metadata !== iphoneGetChatMetadata(false)) {
+      throw new Error('聊天文件已切换，已丢弃旧请求。');
+    }
+  };
+}
+
 // OpenCode 会话 id：由当前聊天标识派生——同一聊天每次请求都相同（提供方要求
 // 「按会话稳定」，用于路由与 prompt 缓存），不同聊天互不相同。聊天标识可能含
 // 中文 / 空格 / 文件名后缀，不能直接当请求头值，所以取哈希。
@@ -562,6 +576,7 @@ function iphoneExtractChatContent(data) {
 // 发一轮对话：messages 为 OpenAI 格式 [{ role, content }]（是否带系统提示词由调用方
 // 决定），返回模型回复文本；失败抛带可读文案的 Error。占用 API 并发名额。
 async function iphoneRequestChatCompletion(settings, messages) {
+  const checkChat = iphoneCaptureChat();
   const apiBase = iphoneGetApiBase(settings);
   if (!apiBase) throw new Error('请先到「设置 · API 连接」填写服务器地址并连接。');
   const model = String(settings.model || '').trim();
@@ -576,6 +591,7 @@ async function iphoneRequestChatCompletion(settings, messages) {
   let transport = useHostProxy ? 'host-proxy' : 'direct';
   await iphoneAcquireApiConcurrencySlot(settings);
   try {
+    checkChat();
     try {
       if (useHostProxy) {
         let proxyError = null;
@@ -596,6 +612,7 @@ async function iphoneRequestChatCompletion(settings, messages) {
         const proxyReply = iphoneExtractChatContent(proxyData);
         const proxyUsable = !!response?.ok && proxyReply != null && !iphoneIsHostErrorContent(proxyReply);
         if (proxyError || !proxyUsable || iphoneShouldFallbackFromHostProxy(responseText, response?.status)) {
+          checkChat();
           transport = 'direct-after-proxy-fallback';
           ({ response, responseText } = await iphoneFetchText(url, {
             method: 'POST',
@@ -684,6 +701,7 @@ function iphoneBuildQqFloorMessage(text) {
 async function iphoneSaveChatQuiet(ctx) {
   try {
     if (typeof ctx?.saveChat === 'function') await ctx.saveChat();
+    else iphonePersistChatMetadata();
   } catch (error) {
     iphoneLog('warn', '保存聊天失败', error);
   }
@@ -852,14 +870,23 @@ function iphoneFloorFindSection(sections, tag, header) {
   return null;
 }
 
-// 把一段记录写进段列表（聊天的追加写）：同种的旧段（标签或段头命中）先合并成
-// 一段——旧行按先后顺序拼好，再追加本次的新行，整段挪到楼层末尾；这样一段记录
-// 永远只有一个标签，半迁移状态下标签段与裸段头段也不会并存。返回该段。
-function iphoneFloorUpsertSection(sections, tag, header, lines) {
+// 同名、表情被过滤等情况会让不同会话共用一个标签。只在有冲突时追加实体 ID。
+// 旧版无 ID 段仅在段头明确且唯一时接续，无法区分归属的历史行保持原样。
+function iphoneFloorUpsertSection(sections, base, header, lines, entity, peers) {
+  const suffix = '~' + Array.from(entity.id, c => c.codePointAt(0).toString(16)).join('-');
+  const uniqueTag = base + suffix;
+  const nameKey = name => iphoneFloorSectionTagName(name, '');
+  const duplicates = peers.filter(other => other.id !== entity.id && nameKey(other.name) === nameKey(entity.name));
+  const collision = duplicates.length || sections.some(s =>
+    s.tag === uniqueTag || (s.tag === base && s.header && s.header !== header));
+  const tag = collision ? uniqueTag : base;
+  const readableName = name => name.replace(/[\r\n「」]+/g, ' ').trim();
+  const ambiguous = duplicates.some(other => readableName(other.name) === readableName(entity.name));
   const merged = [];
   for (let i = sections.length - 1; i >= 0; i -= 1) {
     const s = sections[i];
-    if ((tag && s.tag === tag) || (header && s.header === header)) {
+    const legacy = !ambiguous && s.header === header && !s.tag.includes('~');
+    if (s.tag === uniqueTag || legacy || (!collision && s.tag === base && !s.header)) {
       merged.unshift(...s.lines);
       sections.splice(i, 1);
     }

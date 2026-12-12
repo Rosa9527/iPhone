@@ -37,7 +37,10 @@ function scheduleIphoneBootstrap(retries = IPHONE_BOOTSTRAP_RETRY_COUNT) {
 // 订不上就短暂重试（挂上后手机若开着会整体重铺当前应用）。
 function iphoneEnsureChatChangedSubscription(retries = 10) {
   const ctx = iphoneGetContextSafe();
-  if (iphoneOnHostEvent(ctx, 'CHAT_CHANGED', iphoneRebuildActiveApp, 'chat_changed')) {
+  if (iphoneOnHostEvent(ctx, 'CHAT_CHANGED', () => {
+    iphoneChatGeneration += 1;
+    iphoneRebuildActiveApp();
+  }, 'chat_changed')) {
     iphoneLog('info', '已订阅聊天切换事件（应用界面随聊天文件重建）');
     return;
   }
@@ -45,4 +48,4 @@ function iphoneEnsureChatChangedSubscription(retries = 10) {
   else iphoneLog('warn', '未能订阅聊天切换事件：切聊天后需手动重开应用刷新界面');
 }
 scheduleIphoneBootstrap();
-setTimeout(() => iphoneEnsureChatChangedSubscription(), 600);
+iphoneEnsureChatChangedSubscription();

@@ -312,11 +312,10 @@ function closeIphoneApp() {
 }
 
 // 切换聊天文件后重建当前打开的应用（v0.15.0）：应用界面每次都是按最新数据
-// 现拼的，这里整体重铺应用层即可让界面回到新聊天的数据上。动画进行中或
-// 没有打开应用时不动，避免打断开合动画。
+// 现拼的。即使外层正在做开合动画，也要立即替换旧聊天的内容。
 function iphoneRebuildActiveApp() {
   const appLayer = getIphoneAppLayer();
-  if (!appLayer || !iphoneAppOpen || iphoneAnimating || !iphoneActiveApp) return;
+  if (!appLayer || !iphoneAppOpen || !iphoneActiveApp) return;
   appLayer.innerHTML = '';
   appLayer.appendChild(buildIphoneAppScreen(iphoneActiveApp));
   iphoneLog('info', `聊天已切换，重建应用: ${iphoneActiveApp.name}`);

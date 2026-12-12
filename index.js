@@ -1,11 +1,11 @@
 // ===== iPhone（悬浮球手机）index.js — 构建产物，勿手改 =====
-// 构建时间: 2026-09-21 00:14:47 · 文件数: 12 · 指纹: f5c16308
+// 构建时间: 2026-12-12 14:23:42 · 文件数: 12 · 指纹: 39a74c32
 
 // ===== js/constants.js =====
 // ===== iPhone（悬浮球手机）全局常量 =====
 const IPHONE_MODULE_NAME = 'iPhone';
 const IPHONE_MODULE_DISPLAY_NAME = 'iPhone';
-const IPHONE_MODULE_VERSION = '0.38.0';
+const IPHONE_MODULE_VERSION = '1.0.4';
 
 // ---------- DOM ID ----------
 // 全部加 iphone- 前缀，避免与宿主（SillyTavern / TauriTavern）或其他扩展冲突。
@@ -1571,6 +1571,20 @@ function iphoneGetChatSessionKey() {
   return characterId ? `c${characterId}` : 'local';
 }
 
+// 同一角色可以有多份聊天。元数据引用兜底没有 chatId 的宿主，事件代数识别 A → B → A。
+let iphoneChatGeneration = 0;
+function iphoneCaptureChat() {
+  const generation = iphoneChatGeneration;
+  const key = iphoneGetChatSessionKey();
+  const metadata = iphoneGetChatMetadata(true);
+  return () => {
+    if (generation !== iphoneChatGeneration || key !== iphoneGetChatSessionKey()
+        || metadata !== iphoneGetChatMetadata(false)) {
+      throw new Error('聊天文件已切换，已丢弃旧请求。');
+    }
+  };
+}
+
 // OpenCode 会话 id：由当前聊天标识派生——同一聊天每次请求都相同（提供方要求
 // 「按会话稳定」，用于路由与 prompt 缓存），不同聊天互不相同。聊天标识可能含
 // 中文 / 空格 / 文件名后缀，不能直接当请求头值，所以取哈希。
@@ -1828,6 +1842,7 @@ function iphoneExtractChatContent(data) {
 // 发一轮对话：messages 为 OpenAI 格式 [{ role, content }]（是否带系统提示词由调用方
 // 决定），返回模型回复文本；失败抛带可读文案的 Error。占用 API 并发名额。
 async function iphoneRequestChatCompletion(settings, messages) {
+  const checkChat = iphoneCaptureChat();
   const apiBase = iphoneGetApiBase(settings);
   if (!apiBase) throw new Error('请先到「设置 · API 连接」填写服务器地址并连接。');
   const model = String(settings.model || '').trim();
@@ -1842,6 +1857,7 @@ async function iphoneRequestChatCompletion(settings, messages) {
   let transport = useHostProxy ? 'host-proxy' : 'direct';
   await iphoneAcquireApiConcurrencySlot(settings);
   try {
+    checkChat();
     try {
       if (useHostProxy) {
         let proxyError = null;
@@ -1862,6 +1878,7 @@ async function iphoneRequestChatCompletion(settings, messages) {
         const proxyReply = iphoneExtractChatContent(proxyData);
         const proxyUsable = !!response?.ok && proxyReply != null && !iphoneIsHostErrorContent(proxyReply);
         if (proxyError || !proxyUsable || iphoneShouldFallbackFromHostProxy(responseText, response?.status)) {
+          checkChat();
           transport = 'direct-after-proxy-fallback';
           ({ response, responseText } = await iphoneFetchText(url, {
             method: 'POST',
@@ -1950,6 +1967,7 @@ function iphoneBuildQqFloorMessage(text) {
 async function iphoneSaveChatQuiet(ctx) {
   try {
     if (typeof ctx?.saveChat === 'function') await ctx.saveChat();
+    else iphonePersistChatMetadata();
   } catch (error) {
     iphoneLog('warn', '保存聊天失败', error);
   }
@@ -2118,14 +2136,23 @@ function iphoneFloorFindSection(sections, tag, header) {
   return null;
 }
 
-// 把一段记录写进段列表（聊天的追加写）：同种的旧段（标签或段头命中）先合并成
-// 一段——旧行按先后顺序拼好，再追加本次的新行，整段挪到楼层末尾；这样一段记录
-// 永远只有一个标签，半迁移状态下标签段与裸段头段也不会并存。返回该段。
-function iphoneFloorUpsertSection(sections, tag, header, lines) {
+// 同名、表情被过滤等情况会让不同会话共用一个标签。只在有冲突时追加实体 ID。
+// 旧版无 ID 段仅在段头明确且唯一时接续，无法区分归属的历史行保持原样。
+function iphoneFloorUpsertSection(sections, base, header, lines, entity, peers) {
+  const suffix = '~' + Array.from(entity.id, c => c.codePointAt(0).toString(16)).join('-');
+  const uniqueTag = base + suffix;
+  const nameKey = name => iphoneFloorSectionTagName(name, '');
+  const duplicates = peers.filter(other => other.id !== entity.id && nameKey(other.name) === nameKey(entity.name));
+  const collision = duplicates.length || sections.some(s =>
+    s.tag === uniqueTag || (s.tag === base && s.header && s.header !== header));
+  const tag = collision ? uniqueTag : base;
+  const readableName = name => name.replace(/[\r\n「」]+/g, ' ').trim();
+  const ambiguous = duplicates.some(other => readableName(other.name) === readableName(entity.name));
   const merged = [];
   for (let i = sections.length - 1; i >= 0; i -= 1) {
     const s = sections[i];
-    if ((tag && s.tag === tag) || (header && s.header === header)) {
+    const legacy = !ambiguous && s.header === header && !s.tag.includes('~');
+    if (s.tag === uniqueTag || legacy || (!collision && s.tag === base && !s.header)) {
       merged.unshift(...s.lines);
       sections.splice(i, 1);
     }
@@ -3936,6 +3963,26 @@ function iphoneQqGenEntityId(prefix) {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+// QQ / 微信共用最近 200 条的窗口。同步游标也使用窗口内的下标。
+const IPHONE_CHAT_HISTORY_LIMIT = 200;
+function iphoneChatHistory(source, normalize) {
+  const raw = Array.isArray(source.messages) ? source.messages : [];
+  const dropped = Math.max(0, raw.length - IPHONE_CHAT_HISTORY_LIMIT);
+  const messages = normalize(raw.slice(dropped));
+  const synced = Math.floor(Number(source.floorSynced) || 0) - dropped;
+  return { messages, floorSynced: iphoneClamp(synced, 0, messages.length) };
+}
+
+// 清空后即使马上重新发言，也不能再接收清空前的请求。状态随聊天存档一起释放。
+const iphoneConversationVersions = new WeakMap();
+function iphoneConversationVersion(key) {
+  const storage = iphoneGetQqStorage();
+  if (!iphoneConversationVersions.has(storage)) iphoneConversationVersions.set(storage, new Map());
+  const versions = iphoneConversationVersions.get(storage);
+  if (!versions.has(key)) versions.set(key, { value: 0 });
+  return versions.get(key);
+}
+
 // 好友/群聊聊天记录归一化：[{ role: 'user'|'assistant', content, name? }]，只留
 // 文本气泡必要字段，空内容丢弃，最多保留最近 200 条（防聊天记录无限膨胀拖慢
 // 设置读写）。name 是 assistant 消息的发言人（群聊区分气泡归属用；私聊恒为
@@ -3952,8 +3999,7 @@ function iphoneNormalizeQqMessages(raw) {
       if (role === 'assistant' && name) return { role, content, name };
       return { role, content };
     })
-    .filter(Boolean)
-    .slice(-200);
+    .filter(Boolean);
 }
 
 function iphoneNormalizeQqFriend(raw) {
@@ -3965,9 +4011,7 @@ function iphoneNormalizeQqFriend(raw) {
     name,
     qqId: String(source.qqId || '').replace(/\D/g, '').slice(0, 12),
     avatar: iphoneNormalizeQqAvatar(source.avatar),
-    messages: iphoneNormalizeQqMessages(source.messages),
-    // 已同步进 iPhone_Message 楼层的消息条数（去重游标：每次只追加新消息）。
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeQqMessages),
   };
 }
 
@@ -3983,9 +4027,7 @@ function iphoneNormalizeQqGroup(raw, friendIds) {
     avatar: iphoneNormalizeQqAvatar(source.avatar),
     // 成员只保留仍存在的好友 id 并去重（好友被删后群成员自动收缩）
     memberIds: [...new Set(members.map(String).filter((id) => friendIds.has(id)))],
-    messages: iphoneNormalizeQqMessages(source.messages),
-    // 已同步进 iPhone_Message 楼层的消息条数（去重游标），与好友同义。
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeQqMessages),
   };
 }
 
@@ -4090,11 +4132,29 @@ function iphoneSetQqData(qqScreen, next) {
 // 标签，同楼层的多个会话记录按段分开。
 // 单条队列串行执行：聊天页发送与回复两条同步不会交错，也绝不相互吞掉。
 let iphoneQqFloorSyncChain = Promise.resolve();
+function iphoneQueueFloorSync(run, failureMessage) {
+  const checkChat = iphoneCaptureChat();
+  const guarded = async () => {
+    try {
+      checkChat();
+      await run();
+    } catch (error) {
+      iphoneLog('warn', failureMessage, error);
+    }
+  };
+  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
+  return iphoneQqFloorSyncChain;
+}
+
 function iphoneSyncQqChatFloor(entityId) {
+  return iphoneSyncChatFloor(entityId, 'qq', 'QQ');
+}
+
+function iphoneSyncChatFloor(entityId, app, label) {
   const run = async () => {
     const ctx = iphoneGetFloorChatContext();
     if (!ctx || !entityId) return; // 无宿主（test.html 裸预览）：静默跳过
-    const stored = iphoneGetQqStorage().qqData;
+    const stored = iphoneGetQqStorage()[app + 'Data'];
     // 好友优先；群聊（v0.12.0 起）有自己的聊天记录与楼层游标
     const friend = Array.isArray(stored?.friends)
       ? stored.friends.find((f) => f && f.id === entityId)
@@ -4123,43 +4183,26 @@ function iphoneSyncQqChatFloor(entityId) {
       return `${speaker}：「${sanitizeContent(msg.content)}」`;
     });
     const sectionHeader = isGroup
-      ? `群「${sanitizeName(entity.name, '群聊')}」的QQ群聊记录：`
-      : `与「${speakerName}」的QQ聊天记录：`;
+      ? `群「${sanitizeName(entity.name, '群聊')}」的${label}群聊记录：`
+      : `与「${speakerName}」的${label}聊天记录：`;
     // 本段的标签（v0.21.0，v0.23.0 起方括号）：如 [QQ_私聊_小明] / [QQ_群聊_同学群]，
     // 段头仍在标签内首行（标签是段的分隔，段头是可读的标题，两者都在）。
-    const sectionTag = (isGroup
-      ? IPHONE_FLOOR_SECTION_TAG_HEADS.qqGroup
-      : IPHONE_FLOOR_SECTION_TAG_HEADS.qqChat)
-      .replace('{name}', iphoneFloorSectionTagName(entity.name, isGroup ? '未知群聊' : '未知联系人'));
+    const template = IPHONE_FLOOR_SECTION_TAG_HEADS[app + (isGroup ? 'Group' : 'Chat')];
+    const sectionTag = template.replace('{name}', iphoneFloorSectionTagName(entity.name, isGroup ? '未知群聊' : '未知联系人'));
     const chat = ctx.chat;
     const last = chat[chat.length - 1];
-    // 首尾去空白：包裹时补的换行不算楼层内容，反复追加也不会在标签内积累空行。
     const existingInner = last ? iphoneExtractMessageFloorInner(last.mes) : null;
-    if (existingInner == null) {
-      // 最新楼层不是 iPhone_Message 楼层：新建（floorSynced 之前的旧记录一并补写）。
-      const sections = [{ tag: sectionTag, header: sectionHeader, lines }];
-      await iphoneAppendChatFloor(ctx, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    } else {
-      // 已是 iPhone_Message 楼层：按段切开，本会话的段（标签或段头认出，旧格式的
-      // 裸段顺带补上标签完成迁移）续写新对话并挪到楼层末尾；没有本段就新开一段。
-      // 同一会话永远只有一段、一个标签，不会像 v0.18.0 前那样每轮另起一个段头。
-      const sections = iphoneFloorParseInner(existingInner);
-      iphoneFloorUpsertSection(sections, sectionTag, sectionHeader, lines);
-      await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    }
+    const sections = existingInner == null ? [] : iphoneFloorParseInner(existingInner);
+    iphoneFloorUpsertSection(sections, sectionTag, sectionHeader, lines, entity, isGroup ? stored.groups : stored.friends);
+    const text = iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections));
+    // 楼层写入和游标更新必须在同一次同步操作中完成。等待宿主落盘期间，
+    // 新消息可能已替换存档里的实体，届时再修改旧引用就会重复追加。
     entity.floorSynced = entity.messages.length;
-    iphoneSaveQqStorage();
-    iphoneLog('info', `已同步 ${newMessages.length} 条QQ聊天记录到 iPhone_Message 楼层`);
+    if (existingInner == null) await iphoneAppendChatFloor(ctx, text);
+    else await iphoneUpdateChatFloor(ctx, chat.length - 1, text);
+    iphoneLog('info', `已同步 ${newMessages.length} 条${label}聊天记录到 iPhone_Message 楼层`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步QQ聊天记录到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, `同步${label}聊天记录到 iPhone_Message 楼层失败`);
 }
 
 // ---------- QQ空间动态楼层同步（v0.14.0；v0.17.0 起整段重写；v0.21.0 起段标签） ----------
@@ -4238,15 +4281,7 @@ function iphoneSyncQqDynamicsFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新QQ空间动态段到 iPhone_Message 楼层（${dynamics.length} 条动态）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步QQ空间动态到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步QQ空间动态到 iPhone_Message 楼层失败');
 }
 
 // ---------- QQ空间动态生成（v0.14.0：下拉刷新调用一次对话 API） ----------
@@ -4261,6 +4296,7 @@ function iphoneSyncQqDynamicsFloor() {
 // 一条动态——指令收窄成单人，名单与点赞/评论人仍用完整联系人名单，模型没写对
 // 发布者就报错让用户重试（不能把别人的动态混进 TA 的空间）。
 async function iphoneGenerateQqDynamics(ownerId) {
+  const checkChat = iphoneCaptureChat();
   const data = iphoneGetQqData();
   const friends = data.friends;
   if (!friends.length) throw new Error('还没有联系人，无法生成动态');
@@ -4368,10 +4404,12 @@ async function iphoneGenerateQqDynamics(ownerId) {
   const userContent = owner
     ? `请根据以上信息，为 ${owner.name} 的 QQ 空间生成一条新的动态，只由 ${owner.name} 发布。`
     : `请根据以上信息，为 QQ 空间生成新的动态。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
   // 先按动态区块格式解析（自带点赞 / 评论）；模型没按格式输出时回退聊天行格式，
   // 退化成纯文字动态（无点赞无评论）
   let parsed = iphoneParseQqDynamicsReply(reply);
@@ -4443,6 +4481,7 @@ async function iphoneGenerateQqDynamics(ownerId) {
 // 被回复人可以是玩家 / 贴主 / 评论区里的联系人，其余降级成普通评论；模型没按
 // 格式输出时整段作为贴主的一条回复兜底，保证玩家留言总有回应。
 async function iphoneGenerateQqDynamicReply(dyn) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetQqData();
   const friends = data.friends;
@@ -4569,10 +4608,12 @@ async function iphoneGenerateQqDynamicReply(dyn) {
   if (replyFormat) sysParts.push(`以下是回复格式要求，必须严格遵守：\n<output_format>\n${resolve(replyFormat)}\n</output_format>`);
 
   const userContent = `${playerDesc}在评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const friendNames = new Set(friends.map((f) => String(f.name || '').trim()).filter(Boolean));
   // 去重键：名字的原始写法与解析后写法各记一份（旧数据里的 {{user}} 宏与当前
@@ -5187,7 +5228,8 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
   // 消息流：按聊天记录渲染气泡（我方右蓝、对方/群成员左白带头像），无记录以系统行开场
   const stream = document.createElement('div');
   stream.className = 'iphone-qqc__stream';
-  const messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
+  const version = iphoneConversationVersion('Qq:' + entity.id);
+  let messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
   const scrollStreamToBottom = () => { stream.scrollTop = stream.scrollHeight; };
 
   // 群聊成员头像表：发言人名字 → 好友头像；查不到（名单外名字）由头像构建器
@@ -5351,12 +5393,28 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
     if (!target) return;
     target.messages = messages.slice();
     iphoneSetQqData(qqScreen, data);
+    messages = messages.slice(-IPHONE_CHAT_HISTORY_LIMIT);
+  };
+
+  // 等待期间可能退出并重开了会话。以最新存档为准，回复追加后通知当前页面。
+  const reloadMessages = () => {
+    const current = findEntity(iphoneGetQqData());
+    if (!current) return false;
+    messages = current.messages;
+    return true;
+  };
+  view._refreshConversation = (id) => {
+    if (entity.id !== id || !reloadMessages()) return;
+    renderMessages();
+    if (typingRow) stream.appendChild(typingRow);
+    scrollStreamToBottom();
   };
 
   // 清空聊天消息（好友资料页「清空聊天消息」经 onMenu 传出的 chatApi 调用）：
   // 本地数组、qqData 与楼层游标一起清零——楼层已写入的旧行保留，之后的新消息
   // 从空记录续写，不会把旧行重写一遍。
   const clearMessages = () => {
+    version.value += 1;
     messages.length = 0;
     const data = iphoneGetQqData();
     const target = findEntity(data);
@@ -5393,7 +5451,7 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
   const sendMessage = async () => {
     if (sending) return;
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !reloadMessages()) return;
     input.value = '';
     refreshSendState();
     messages.push({ role: 'user', content: text });
@@ -5407,8 +5465,13 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
     try {
       // system（角色扮演指令 / 结构说明 / 扮演与对白指导 / 群成员列表 / 世界书 /
       // 酒馆 history / 记录楼层 / 输出格式，各段 XML 包裹）+ 按格式排版的会话记录
+      const checkChat = iphoneCaptureChat();
+      const started = version.value;
       const requestMessages = await iphoneBuildQqChatRequestMessages(entity, messages);
+      checkChat();
       const reply = await iphoneRequestChatCompletion(iphoneGetSettings(), requestMessages);
+      checkChat();
+      if (started !== version.value || !reloadMessages()) return;
       // 约定格式 `名：「内容」` 每行一条：解析成多条消息（无格式行则整段兜底一条）；
       // 群聊带发言人名字，解析不到名字时沿用上一条 / 落到成员列表第一位
       if (isGroup) {
@@ -5428,6 +5491,8 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
       }
       persistMessages();
       renderMessages();
+      const active = document.querySelector('.iphone-qqc');
+      if (active !== view) active?._refreshConversation?.(entity.id);
       void iphoneSyncQqChatFloor(entity.id);
     } catch (error) {
       renderMessages();
@@ -5948,7 +6013,9 @@ function iphoneQqBuildQzoneView(icons, onBack, onOpenProfile, identity, qqScreen
       renderFeed();
       void iphoneSyncQqDynamicsFloor();
       try {
+        const checkChat = iphoneCaptureChat();
         const created = await iphoneGenerateQqDynamicReply(target);
+        checkChat();
         const data = iphoneGetQqData();
         const t2 = data.dynamics.find((d) => d.id === dyn.id);
         if (!t2) return;
@@ -6042,7 +6109,9 @@ function iphoneQqBuildQzoneView(icons, onBack, onOpenProfile, identity, qqScreen
         let failText = '';
         try {
           // 访客空间只让 TA 发一条；我的空间照旧挑 1~3 位联系人
+          const checkChat = iphoneCaptureChat();
           const created = await iphoneGenerateQqDynamics(visitorId);
+          checkChat();
           const data = iphoneGetQqData();
           iphoneSetQqData(qqScreen, { ...data, dynamics: [...data.dynamics, ...created] });
           renderFeed();
@@ -9732,13 +9801,17 @@ const IPHONE_WECHAT_SVC_ICON_PATHS = Object.freeze({
 // 也让下面的格式化不必处理 toFixed 会改写成科学计数法的超大数。
 const IPHONE_WECHAT_MONEY_CAP = 1e12;
 
-// 金额归一到「分」：先按 12 位有效数字抹掉二进制浮点尾巴（8888.005 实为
-// 8888.00499999…，直接 *100 取整会少一分），再四舍五入到分；负数 / 非数字
-// 按 fallback 收住，超过上限按上限收住。归一与显示共用这一套，避免两处不一致。
+// 上限以内的分数可用安全整数精确表示。按十进制移动小数点，避免 1.005
+// 乘 100 后少一分，也避免限定有效位数时抹掉大额余额的角分。
+function iphoneWechatCents(amount) {
+  if (amount < 0.005) return 0;
+  return Math.round(Number(`${amount}e2`));
+}
+
 function iphoneWechatRoundMoney(value, fallback) {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) return fallback;
-  return Math.round(Number((Math.min(num, IPHONE_WECHAT_MONEY_CAP) * 100).toPrecision(12))) / 100;
+  return iphoneWechatCents(Math.min(num, IPHONE_WECHAT_MONEY_CAP)) / 100;
 }
 
 function iphoneNormalizeWechatWallet(raw) {
@@ -9758,6 +9831,7 @@ function iphoneNormalizeWechatWallet(raw) {
   return {
     balance: iphoneWechatRoundMoney(source.balance, defaults.balance),
     lctRate: rate(source.lctRate, defaults.lctRate),
+    ...(source.manual === true ? { manual: true } : {}),
     ...(assessedAt ? { assessedAt } : {}),
     ...(assessNote ? { assessNote } : {}),
     cards: cards
@@ -9791,39 +9865,42 @@ function iphoneGetWechatWallet() {
 // { ok: false, balance }。金额按分归一，避免扣出 0.01 的浮点误差。
 function iphoneChangeWechatBalance(delta) {
   const wallet = iphoneGetWechatWallet();
-  const next = iphoneWechatRoundMoney(Math.round(Number(wallet.balance) * 100) + Math.round(Number(delta) * 100), 0) / 100;
   const amount = Number(delta);
-  if (!Number.isFinite(amount) || amount === 0) return { ok: false, balance: wallet.balance };
-  if (next < 0) return { ok: false, balance: wallet.balance };
+  const failed = { ok: false, balance: wallet.balance };
+  if (!Number.isFinite(amount) || Math.abs(amount) > IPHONE_WECHAT_MONEY_CAP) return failed;
+  const cents = Math.sign(amount) * iphoneWechatCents(Math.abs(amount));
+  const nextCents = iphoneWechatCents(wallet.balance) + cents;
+  if (!cents || nextCents < 0 || nextCents > IPHONE_WECHAT_MONEY_CAP * 100) return failed;
+  const next = nextCents / 100;
   const storage = iphoneGetQqStorage();
   storage.wechatWallet = { ...wallet, balance: next };
   iphoneSaveQqStorage();
   return { ok: true, balance: next };
 }
 
-// 「银行转账」输入解析（v1.0.3）：吃掉千分位 / 空格 / 货币符号，只认数字与一个小数
-// 点；空串、字母、第二个小数点都算非法 → null（界面据此禁用「确认转入」并红字提示）。
-// 合法值按分归一，超上限按上限收住（与显示同一套收口）。
+// 留空或填 0 清零。非法输入不能当成空串，否则粘贴错内容可能误清余额。
 function iphoneWechatParseManualAmount(raw) {
-  const text = String(raw ?? '').replace(/[,\s¥￥]/g, '');
+  const input = String(raw ?? '').trim();
+  if (!input) return 0;
+  const text = input.replace(/[,\s¥￥]/g, '');
   if (!/^\d*(?:\.\d*)?$/.test(text) || !/\d/.test(text)) return null;
   return iphoneWechatRoundMoney(Number(text), null);
 }
 
-// 直接设定零钱余额（v1.0.3「银行转账」用）：玩家自己填多少就是多少，**整体覆盖**
-// 而不是增减。与 iphoneSetWechatBalance（评估用）的区别在于**不写 assessedAt /
-// assessNote**——手填的余额跟模型评估无关，界面上不该留下「已评估」的痕迹。
-// 非法 / 空输入按 0 收住（清空即归零），负数同样收成 0（零钱不可能为负）。
-// 返回 { ok, balance, previous, changed }；changed 为 false 表示数值没变。
+// 手动设定后即使金额与上次评估相同，也要更新来源，避免重开时显示旧理由。
 function iphoneSetWechatBalanceManual(value) {
   const wallet = iphoneGetWechatWallet();
-  const parsed = iphoneWechatParseManualAmount(value);
-  const next = parsed == null ? 0 : parsed;
-  if (next === wallet.balance) return { ok: true, balance: next, previous: wallet.balance, changed: false };
-  const storage = iphoneGetQqStorage();
-  storage.wechatWallet = { ...wallet, balance: next };
-  iphoneSaveQqStorage();
-  return { ok: true, balance: next, previous: wallet.balance, changed: true };
+  const next = iphoneWechatParseManualAmount(value);
+  const previous = wallet.balance;
+  if (next == null) return { ok: false, balance: previous, previous, changed: false };
+  const changed = next !== previous;
+  if (changed || !wallet.manual || wallet.assessedAt || wallet.assessNote) {
+    iphoneGetQqStorage().wechatWallet = iphoneNormalizeWechatWallet({
+      ...wallet, balance: next, manual: true, assessedAt: 0, assessNote: '',
+    });
+    iphoneSaveQqStorage();
+  }
+  return { ok: true, balance: next, previous, changed };
 }
 
 // 金额显示：两位小数 + 千分位（1288.5 → 1,288.50；32000 → 32,000.00），
@@ -9934,12 +10011,9 @@ function iphoneSetWechatBalance(balance, note) {
   const next = iphoneWechatRoundMoney(balance, NaN);
   if (!Number.isFinite(next)) return wallet.balance;
   const storage = iphoneGetQqStorage();
-  storage.wechatWallet = {
-    ...wallet,
-    balance: next,
-    assessedAt: Date.now(),
-    ...(note ? { assessNote: note } : {}),
-  };
+  storage.wechatWallet = iphoneNormalizeWechatWallet({
+    ...wallet, balance: next, manual: false, assessedAt: Date.now(), assessNote: note,
+  });
   iphoneSaveQqStorage();
   return next;
 }
@@ -9963,11 +10037,13 @@ function iphoneWechatAssessRosterText() {
 // 微信资料与联系人名单给消费层级的旁证，当前钱包状态则让结论能自洽（已有余额高
 // 就没必要推翻重来，模型多数时候会给出相近量级）。
 async function iphoneAssessWechatWallet() {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const ctx = iphoneGetContextSafe();
   const preset = iphoneGetWechatAssessPreset();
   const resolve = (text) => iphoneResolveTavernMacros(text, ctx);
   const wallet = iphoneGetWechatWallet();
+  const originalWallet = iphoneGetQqStorage().wechatWallet;
   const profile = iphoneGetWechatProfile();
   const playerName = String(ctx?.name1 || '').trim() || '用户';
 
@@ -10060,11 +10136,16 @@ async function iphoneAssessWechatWallet() {
   if (format) sysParts.push(`以下是输出格式要求，必须严格遵守：\n<output_format>\n${resolve(format)}\n</output_format>`);
 
   const userContent = `请评估「${playerName}」此刻的资产状况，给出 TA 微信零钱应有的余额。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
+  if (iphoneGetQqStorage().wechatWallet !== originalWallet) {
+    throw new Error('评估期间零钱已变动，已保留最新余额。');
+  }
   const parsed = iphoneParseWechatAssessReply(reply);
   if (!parsed) {
     throw new Error('AI 没有返回可用的评估结果（需要「零钱余额：金额」一行）。');
@@ -10423,8 +10504,7 @@ function iphoneNormalizeWechatMessages(raw) {
       }
       return out;
     })
-    .filter(Boolean)
-    .slice(-200);
+    .filter(Boolean);
 }
 
 function iphoneNormalizeWechatFriend(raw) {
@@ -10436,8 +10516,7 @@ function iphoneNormalizeWechatFriend(raw) {
     name,
     wxId: String(source.wxId || '').trim().slice(0, 32),
     avatar: iphoneNormalizeWechatAvatar(source.avatar),
-    messages: iphoneNormalizeWechatMessages(source.messages),
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeWechatMessages),
   };
 }
 
@@ -10452,8 +10531,7 @@ function iphoneNormalizeWechatGroup(raw, friendIds) {
     wxId: String(source.wxId || '').trim().slice(0, 32),
     avatar: iphoneNormalizeWechatAvatar(source.avatar),
     memberIds: [...new Set(members.map(String).filter((id) => friendIds.has(id)))],
-    messages: iphoneNormalizeWechatMessages(source.messages),
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeWechatMessages),
   };
 }
 
@@ -10492,67 +10570,7 @@ function iphoneSetWechatData(wxScreen, next) {
 // `[微信_群聊_群名]` 包 `群「群名」的微信群聊记录：`，与 QQ 的段标签并列
 //（见 IPHONE_FLOOR_SECTION_TAG_HEADS），同一楼层的多段记录按段分开。
 function iphoneSyncWechatChatFloor(entityId) {
-  const run = async () => {
-    const ctx = iphoneGetFloorChatContext();
-    if (!ctx || !entityId) return;
-    const stored = iphoneGetQqStorage().wechatData;
-    const friend = Array.isArray(stored?.friends)
-      ? stored.friends.find((f) => f && f.id === entityId)
-      : null;
-    const group = friend ? null : (Array.isArray(stored?.groups)
-      ? stored.groups.find((g) => g && g.id === entityId)
-      : null);
-    const entity = friend || group;
-    const isGroup = Boolean(group);
-    if (!entity || !entity.messages.length) return;
-    const from = Math.min(Math.max(0, Math.floor(Number(entity.floorSynced) || 0)), entity.messages.length);
-    const newMessages = entity.messages.slice(from);
-    if (!newMessages.length) return;
-    const sanitizeName = (value, fallback) => String(value || '').replace(/[\r\n「」]+/g, ' ').trim() || fallback;
-    // 消息内容里的换行把一行拆成两行，同步按行解析楼层时会破坏段结构（v0.21.0），
-    // 与 QQ 同规则压成单行
-    const sanitizeContent = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
-    const speakerName = isGroup ? '' : sanitizeName(entity.name, '对方');
-    const lines = newMessages.map((msg) => {
-      const speaker = msg.role === 'assistant'
-        ? (isGroup ? sanitizeName(msg.name, '群成员') : speakerName)
-        : '{{user}}';
-      return `${speaker}：「${sanitizeContent(msg.content)}」`;
-    });
-    const sectionHeader = isGroup
-      ? `群「${sanitizeName(entity.name, '群聊')}」的微信群聊记录：`
-      : `与「${speakerName}」的微信聊天记录：`;
-    // 本段的标签（v0.21.0，v0.23.0 起方括号）：如 [微信_私聊_苏晚] / [微信_群聊_同学群]
-    const sectionTag = (isGroup
-      ? IPHONE_FLOOR_SECTION_TAG_HEADS.wechatGroup
-      : IPHONE_FLOOR_SECTION_TAG_HEADS.wechatChat)
-      .replace('{name}', iphoneFloorSectionTagName(entity.name, isGroup ? '未知群聊' : '未知联系人'));
-    const chat = ctx.chat;
-    const last = chat[chat.length - 1];
-    const existingInner = last ? iphoneExtractMessageFloorInner(last.mes) : null;
-    if (existingInner == null) {
-      const sections = [{ tag: sectionTag, header: sectionHeader, lines }];
-      await iphoneAppendChatFloor(ctx, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    } else {
-      // 已是记录楼层：本会话的段（标签或段头认出，旧格式的裸段顺带补上标签完成
-      // 迁移）续写新对话并挪到楼层末尾；没有本段就新开一段。
-      const sections = iphoneFloorParseInner(existingInner);
-      iphoneFloorUpsertSection(sections, sectionTag, sectionHeader, lines);
-      await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    }
-    entity.floorSynced = entity.messages.length;
-    iphoneSaveQqStorage();
-    iphoneLog('info', `已同步 ${newMessages.length} 条微信聊天记录到 iPhone_Message 楼层`);
-  };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步微信聊天记录到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneSyncChatFloor(entityId, 'wechat', '微信');
 }
 
 // 朋友圈动态楼层同步：与 QQ空间动态同一套「整段重写」（评论变化要如实反映），
@@ -10618,15 +10636,7 @@ function iphoneSyncWechatMomentsFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新朋友圈动态段到 iPhone_Message 楼层（${moments.length} 条动态）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步朋友圈动态到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步朋友圈动态到 iPhone_Message 楼层失败');
 }
 
 // ---------- 微信聊天提示词（v0.18.0） ----------
@@ -10799,6 +10809,7 @@ async function iphoneBuildWechatChatRequestMessages(entity, conversation) {
 // ownerId（v0.20.0）：从「TA的朋友圈」下拉刷新时传访客 id，本次只为 TA 生成一条，
 // `<contacts>` 收窄成 TA 一人（<contacts_all> 仍给全名单做点赞/评论人）
 async function iphoneGenerateWechatMoments(ownerId) {
+  const checkChat = iphoneCaptureChat();
   const data = iphoneGetWechatData();
   const friends = data.friends;
   if (!friends.length) throw new Error('还没有联系人，无法生成动态');
@@ -10897,10 +10908,12 @@ async function iphoneGenerateWechatMoments(ownerId) {
   const userContent = owner
     ? `请根据以上信息，为 ${owner.name} 的微信朋友圈生成一条新的动态，只由 ${owner.name} 发布。`
     : `请根据以上信息，为微信朋友圈生成新的动态。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
   // 先按动态区块格式解析（与 QQ空间同款区块格式，复用同一个解析器）；
   // 模型没按格式输出时回退聊天行格式，退化成纯文字动态
   let parsed = iphoneParseQqDynamicsReply(reply);
@@ -10960,6 +10973,7 @@ async function iphoneGenerateWechatMoments(ownerId) {
 // 朋友圈「回复帖子」：与 iphoneGenerateQqDynamicReply 同一套流程，`<dynamic_post>`
 // 换成朋友圈语境，预设用「设置 · 朋友圈提示词」里的回复指导与格式。
 async function iphoneGenerateWechatMomentReply(moment) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetWechatData();
   const friends = data.friends;
@@ -11078,10 +11092,12 @@ async function iphoneGenerateWechatMomentReply(moment) {
   if (replyFormat) sysParts.push(`以下是回复格式要求，必须严格遵守：\n<output_format>\n${resolve(replyFormat)}\n</output_format>`);
 
   const userContent = `${playerDesc}在朋友圈评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const friendNames = new Set(friends.map((f) => String(f.name || '').trim()).filter(Boolean));
   const existingKeys = new Set();
@@ -11372,7 +11388,8 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
 
   const stream = document.createElement('div');
   stream.className = 'iphone-wxc__stream';
-  const messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
+  const version = iphoneConversationVersion('Wechat:' + entity.id);
+  let messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
   const scrollStreamToBottom = () => { stream.scrollTop = stream.scrollHeight; };
 
   const memberAvatars = new Map();
@@ -11557,6 +11574,21 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
     if (!target) return;
     target.messages = messages.slice();
     iphoneSetWechatData(wxScreen, data);
+    messages = messages.slice(-IPHONE_CHAT_HISTORY_LIMIT);
+  };
+
+  // 等待期间可能退出并重开了会话。以最新存档为准，回复追加后通知当前页面。
+  const reloadMessages = () => {
+    const current = findEntity(iphoneGetWechatData());
+    if (!current) return false;
+    messages = current.messages;
+    return true;
+  };
+  view._refreshConversation = (id) => {
+    if (entity.id !== id || !reloadMessages()) return;
+    renderMessages();
+    if (typingRow) stream.appendChild(typingRow);
+    scrollStreamToBottom();
   };
 
   // 收下转给玩家的钱（v0.24.0；v0.24.3 起补记账行；v0.25.0 起只收转给玩家的那笔）：
@@ -11590,6 +11622,7 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
   };
 
   const clearMessages = () => {
+    version.value += 1;
     messages.length = 0;
     const data = iphoneGetWechatData();
     const target = findEntity(data);
@@ -11625,8 +11658,13 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
   // 起转账也要对方接话，所以抽出来单独一段）。AI 写 `[转账]金额`（群聊可带
   // `@群友名` 指定收款人）生成待收款卡片，写 `[收款]金额` 则由收款人本人确认。
   const requestReply = async () => {
+    const checkChat = iphoneCaptureChat();
+    const started = version.value;
     const requestMessages = await iphoneBuildWechatChatRequestMessages(entity, messages);
+    checkChat();
     const reply = await iphoneRequestChatCompletion(iphoneGetSettings(), requestMessages);
+    checkChat();
+    if (started !== version.value || !reloadMessages()) return;
     if (isGroup) {
       const data = iphoneGetWechatData();
       const memberNames = (Array.isArray(entity.memberIds) ? entity.memberIds : [])
@@ -11645,6 +11683,8 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
     }
     persistMessages();
     renderMessages();
+    const active = document.querySelector('.iphone-wxc');
+    if (active !== view) active?._refreshConversation?.(entity.id);
     scrollStreamToBottom();
     void iphoneSyncWechatChatFloor(entity.id);
   };
@@ -11652,9 +11692,16 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
   const sendMessage = async () => {
     if (sending) return;
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !reloadMessages()) return;
     input.value = '';
     refreshSendState();
+    // 手输转账标记也要经过确认和扣款，不能直接生成一笔未付款的转账。
+    const draft = iphoneParseWechatPay(text);
+    if (draft?.kind === 'transfer') {
+      closePlusPanel();
+      openPayForm(draft);
+      return;
+    }
     messages.push({ role: 'user', content: text, ts: Date.now() });
     persistMessages();
     renderMessages();
@@ -11701,7 +11748,7 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
     parseAmount: (raw) => {
       const num = Number(String(raw || '').replace(/,/g, ''));
       if (!Number.isFinite(num) || num <= 0) return 0;
-      return iphoneWechatRoundMoney(Math.floor(num * 100) / 100, 0);
+      return iphoneWechatRoundMoney(num, 0);
     },
   };
   let payAmount = '';
@@ -11718,7 +11765,6 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
   const buildPayForm = () => {
     const target = payTarget || entity;
     const profileName = String(target.name || '对方');
-    const wallet = iphoneGetWechatWallet();
     payView.innerHTML = `
       <header class="iphone-wxc__paynav">
         <button type="button" class="iphone-wxc__payback" aria-label="返回">${icons.back}</button>
@@ -11775,6 +11821,7 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
     const numEl = payView.querySelector('.iphone-wxc__paycard-num');
     const hintEl = payView.querySelector('.iphone-wxc__paycard-hint');
     const refreshPay = () => {
+      const wallet = iphoneGetWechatWallet();
       numEl.textContent = payAmount;
       const amount = payApi.parseAmount(payAmount);
       const over = amount > wallet.balance;
@@ -11805,7 +11852,7 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
       if (event.target.closest('.iphone-wxc__paysubmit')) void submitTransfer();
     });
   };
-  const openPayForm = () => {
+  const openPayForm = (draft = null) => {
     payAmount = '';
     payTarget = null;
     // 群聊：先选收款方（微信同款；只列群成员，不给自己转账），选完再进金额页
@@ -11823,19 +11870,20 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
       payeeView.innerHTML = '';
       payeeView.appendChild(iphoneWechatBuildPayeePicker(
         icons, members,
-        (member) => { payTarget = member; closePayeePicker(); openPayAmountForm(); },
+        (member) => { payTarget = member; closePayeePicker(); openPayAmountForm(draft); },
         () => closePayeePicker(),
       ));
       payeeView.classList.add('is-open');
       return;
     }
-    openPayAmountForm();
+    openPayAmountForm(draft);
   };
-  const openPayAmountForm = () => {
-    payAmount = '';
+  const openPayAmountForm = (draft) => {
+    payAmount = draft ? String(draft.amount) : '';
     buildPayForm();
     payView.hidden = false;
-    payView.querySelector('.iphone-wxc__paycard-num').textContent = '0.00';
+    if (draft) payView.querySelector('.iphone-wxc__paycard-note').value = draft.note;
+    else payView.querySelector('.iphone-wxc__paycard-num').textContent = '0.00';
   };
   const closePayeePicker = () => payeeView.classList.remove('is-open');
   const closePayForm = () => {
@@ -11847,11 +11895,14 @@ function iphoneWechatBuildChatView(entity, icons, onBack, onMenu, wxScreen) {
 
   // 确认转账：扣我方零钱 → 发出转账气泡 → 让对方接话（对方可能回一条 [收款]）
   const submitTransfer = async () => {
-    if (sending) return;
+    if (sending || !reloadMessages()) return;
     const amount = payApi.parseAmount(payAmount);
     if (!(amount > 0)) return;
     const wallet = iphoneGetWechatWallet();
-    if (amount > wallet.balance) return;
+    if (amount > wallet.balance) {
+      payView._refreshPay();
+      return;
+    }
     const note = String(payView.querySelector('.iphone-wxc__paycard-note')?.value || '').trim().slice(0, 40);
     const result = iphoneChangeWechatBalance(-amount);
     if (!result.ok) {
@@ -12453,10 +12504,10 @@ function iphoneWechatBuildChangeView(icons, svcIcons, onBack, onChanged) {
   const renderWallet = () => {
     const current = iphoneGetWechatWallet();
     amountEl.textContent = `¥ ${iphoneWechatMoney(current.balance)}`;
-    if (flashNote) {
+    if (flashNote || current.manual) {
       noteEl.hidden = false;
       noteEl.dataset.state = 'note';
-      noteEl.textContent = flashNote;
+      noteEl.textContent = flashNote || '已通过「银行转账」设定零钱余额';
     } else if (current.assessedAt && current.assessNote) {
       noteEl.hidden = false;
       noteEl.dataset.state = 'note';
@@ -12536,9 +12587,11 @@ function iphoneWechatBuildChangeView(icons, svcIcons, onBack, onChanged) {
     const amount = parseTransferAmount(tfInput.value);
     tfOk.disabled = amount == null;
     if (amount == null) {
-      const filled = Boolean(tfInput.value.trim());
-      tfHint.dataset.state = filled ? 'error' : 'note';
-      tfHint.textContent = filled ? '请填写有效的金额（例如 1288.50）。' : '留空或填 0 即把零钱清零。';
+      tfHint.dataset.state = 'error';
+      tfHint.textContent = '请填写有效的金额（例如 1288.50）。';
+    } else if (!tfInput.value.trim()) {
+      tfHint.dataset.state = 'note';
+      tfHint.textContent = '留空或填 0 即把零钱清零。';
     } else {
       tfHint.dataset.state = 'note';
       tfHint.textContent = `确认后零钱余额：¥${iphoneWechatMoney(amount)}`;
@@ -12578,12 +12631,7 @@ function iphoneWechatBuildChangeView(icons, svcIcons, onBack, onChanged) {
   transferBox.addEventListener('click', (event) => {
     if (event.target === transferBox) closeTransfer();
   });
-  tfInput.addEventListener('input', () => {
-    // 输入时就挡掉非法字符（字母 / 第二个小数点），省得按确认才发现填错
-    const cleaned = tfInput.value.replace(/[^\d.]/g, '').replace(/^(\d*\.\d*).*$/, '$1');
-    if (cleaned !== tfInput.value) tfInput.value = cleaned;
-    refreshTransfer();
-  });
+  tfInput.addEventListener('input', refreshTransfer);
   tfInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -12838,7 +12886,9 @@ function iphoneWechatBuildMomentsView(icons, onBack, onOpenProfile, wxScreen, vi
       renderFeed();
       void iphoneSyncWechatMomentsFloor();
       try {
+        const checkChat = iphoneCaptureChat();
         const created = await iphoneGenerateWechatMomentReply(target);
+        checkChat();
         const data = iphoneGetWechatData();
         const t2 = data.moments.find((m) => m.id === moment.id);
         if (!t2) return;
@@ -12924,7 +12974,9 @@ function iphoneWechatBuildMomentsView(icons, onBack, onOpenProfile, wxScreen, vi
         let failText = '';
         try {
           // TA的朋友圈只让 TA 发一条；全局朋友圈照旧挑 1~3 位联系人
+          const checkChat = iphoneCaptureChat();
           const created = await iphoneGenerateWechatMoments(visitorId);
+          checkChat();
           const data = iphoneGetWechatData();
           iphoneSetWechatData(wxScreen, { ...data, moments: [...data.moments, ...created] });
           renderFeed();
@@ -14126,7 +14178,7 @@ function buildWechatAppScreen() {
       changeView.classList.remove('is-open');
       // 返回钱包页：零钱行显示的是打开那一刻的余额，评估过就要翻新
       refreshWxWalletBalance();
-    }));
+    }, refreshWxWalletBalance));
     changeView.classList.add('is-open');
   }
 
@@ -14942,6 +14994,7 @@ async function iphoneXhsCollectContext(preset) {
 // 差别：名单里给的是「已有网友」，模型可以复用熟面孔，也可以现场发明新网友。
 // 返回新建的笔记数组（已写回数据）。
 async function iphoneGenerateXhsNotes(xhsScreen) {
+  const checkChat = iphoneCaptureChat();
   const data = iphoneGetXhsData();
   const settings = iphoneGetSettings();
   const preset = iphoneGetXhsPreset();
@@ -14997,10 +15050,12 @@ async function iphoneGenerateXhsNotes(xhsScreen) {
     + `每篇都要与当前剧情或世界观设定相关联——直接相关 / 间接相关 / 背景与世界观三种写法里选一种，几篇之间分散开。`
     + `每篇的评论区都要写 ${IPHONE_XHS_NOTE_COMMENTS_MIN}~${IPHONE_XHS_NOTE_COMMENTS_MAX} 条评论（这个条数覆盖写作指导与格式说明里的条数限制）：`
     + `点赞高的笔记多写几条、冷门的少写几条，几篇之间条数错开，不要每篇都一样。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const parsed = iphoneParseXhsNotesReply(reply);
   if (!parsed.length) {
@@ -15079,6 +15134,7 @@ async function iphoneGenerateXhsNotes(xhsScreen) {
 // `<xhs_note>` 段的介绍语与解析兜底——玩家留言时解析失败整段兜底成作者的一条回复，
 // 玩家自己发的笔记不做这种兜底（那等于替玩家发言），解析不了就抛错交给调用方提示。
 async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } = {}) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetXhsData();
   const post = data.notes.find((n) => n.id === note?.id) || note;
@@ -15180,10 +15236,12 @@ async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } 
   const userContent = published
     ? `${playerDesc}刚刚发布了这篇笔记（作者就是 TA 本人），请根据以上信息生成新的网友评论。`
     : `${playerDesc}在这篇笔记的评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const existingKeys = new Set();
   for (const c of post.comments) {
@@ -15393,15 +15451,7 @@ function iphoneSyncXhsNotesFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新小红书笔记段到 iPhone_Message 楼层（${data.notes.length} 篇笔记）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步小红书笔记到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步小红书笔记到 iPhone_Message 楼层失败');
 }
 
 // ---------- 头像选择浮层（小红书版） ----------
@@ -15974,7 +16024,9 @@ function iphoneXhsBuildNoteView({ icons, screen, onClose, onChanged }) {
     render();
     onChanged?.();
     try {
+      const checkChat = iphoneCaptureChat();
       const created = await iphoneGenerateXhsComments(target, screen);
+      checkChat();
       const data = iphoneGetXhsData();
       const t2 = data.notes.find((n) => n.id === note.id);
       if (!t2) throw new Error('这篇笔记已经不在了');
@@ -16743,7 +16795,9 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
       detail: `已发布（赞 ${iphoneXhsFormatCount(iphoneXhsLikeCount(note))} · 藏 ${iphoneXhsFormatCount(iphoneXhsCollectCount(note))}），网友评论生成中…`,
     }));
     try {
+      const checkChat = iphoneCaptureChat();
       const created = await iphoneGenerateXhsComments(note, screen, { published: true });
+      checkChat();
       const fresh = iphoneGetXhsData();
       const target = fresh.notes.find((n) => n.id === note.id);
       // 等 API 期间笔记被删掉了（「不喜欢」）：什么也不做，评论随笔记一起没了
@@ -17569,6 +17623,7 @@ async function iphoneTaobaoCollectContext(preset) {
 // 名单（避免反复推同几件）+ 世界书 + 酒馆最近楼层 + 生成指导与输出格式；user
 // 下达生成指令。返回新建的商品数组（已写回数据）。
 async function iphoneGenerateTaobaoProducts(taobaoScreen, keyword) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetTaobaoData();
   const preset = iphoneGetTaobaoPreset();
@@ -17633,10 +17688,12 @@ async function iphoneGenerateTaobaoProducts(taobaoScreen, keyword) {
   const userContent = query
     ? `请根据以上信息，为淘宝生成与搜索词「${query}」相关的商品（1~6 个）。`
     : `请根据以上信息，为淘宝首页生成新的推荐商品（1~6 个）。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const parsed = iphoneParseTaobaoProductsReply(reply);
   if (!parsed.length) {
@@ -17809,15 +17866,7 @@ function iphoneSyncTaobaoOrdersFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新淘宝订单段到 iPhone_Message 楼层（${data.orders.length} 笔订单）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步淘宝订单到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步淘宝订单到 iPhone_Message 楼层失败');
 }
 
 // ---------- 购买（扣微信零钱） ----------
@@ -19731,11 +19780,10 @@ function closeIphoneApp() {
 }
 
 // 切换聊天文件后重建当前打开的应用（v0.15.0）：应用界面每次都是按最新数据
-// 现拼的，这里整体重铺应用层即可让界面回到新聊天的数据上。动画进行中或
-// 没有打开应用时不动，避免打断开合动画。
+// 现拼的。即使外层正在做开合动画，也要立即替换旧聊天的内容。
 function iphoneRebuildActiveApp() {
   const appLayer = getIphoneAppLayer();
-  if (!appLayer || !iphoneAppOpen || iphoneAnimating || !iphoneActiveApp) return;
+  if (!appLayer || !iphoneAppOpen || !iphoneActiveApp) return;
   appLayer.innerHTML = '';
   appLayer.appendChild(buildIphoneAppScreen(iphoneActiveApp));
   iphoneLog('info', `聊天已切换，重建应用: ${iphoneActiveApp.name}`);
@@ -20220,7 +20268,10 @@ function scheduleIphoneBootstrap(retries = IPHONE_BOOTSTRAP_RETRY_COUNT) {
 // 订不上就短暂重试（挂上后手机若开着会整体重铺当前应用）。
 function iphoneEnsureChatChangedSubscription(retries = 10) {
   const ctx = iphoneGetContextSafe();
-  if (iphoneOnHostEvent(ctx, 'CHAT_CHANGED', iphoneRebuildActiveApp, 'chat_changed')) {
+  if (iphoneOnHostEvent(ctx, 'CHAT_CHANGED', () => {
+    iphoneChatGeneration += 1;
+    iphoneRebuildActiveApp();
+  }, 'chat_changed')) {
     iphoneLog('info', '已订阅聊天切换事件（应用界面随聊天文件重建）');
     return;
   }
@@ -20228,5 +20279,5 @@ function iphoneEnsureChatChangedSubscription(retries = 10) {
   else iphoneLog('warn', '未能订阅聊天切换事件：切聊天后需手动重开应用刷新界面');
 }
 scheduleIphoneBootstrap();
-setTimeout(() => iphoneEnsureChatChangedSubscription(), 600);
+iphoneEnsureChatChangedSubscription();
 

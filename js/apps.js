@@ -307,6 +307,26 @@ function iphoneQqGenEntityId(prefix) {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+// QQ / 微信共用最近 200 条的窗口。同步游标也使用窗口内的下标。
+const IPHONE_CHAT_HISTORY_LIMIT = 200;
+function iphoneChatHistory(source, normalize) {
+  const raw = Array.isArray(source.messages) ? source.messages : [];
+  const dropped = Math.max(0, raw.length - IPHONE_CHAT_HISTORY_LIMIT);
+  const messages = normalize(raw.slice(dropped));
+  const synced = Math.floor(Number(source.floorSynced) || 0) - dropped;
+  return { messages, floorSynced: iphoneClamp(synced, 0, messages.length) };
+}
+
+// 清空后即使马上重新发言，也不能再接收清空前的请求。状态随聊天存档一起释放。
+const iphoneConversationVersions = new WeakMap();
+function iphoneConversationVersion(key) {
+  const storage = iphoneGetQqStorage();
+  if (!iphoneConversationVersions.has(storage)) iphoneConversationVersions.set(storage, new Map());
+  const versions = iphoneConversationVersions.get(storage);
+  if (!versions.has(key)) versions.set(key, { value: 0 });
+  return versions.get(key);
+}
+
 // 好友/群聊聊天记录归一化：[{ role: 'user'|'assistant', content, name? }]，只留
 // 文本气泡必要字段，空内容丢弃，最多保留最近 200 条（防聊天记录无限膨胀拖慢
 // 设置读写）。name 是 assistant 消息的发言人（群聊区分气泡归属用；私聊恒为
@@ -323,8 +343,7 @@ function iphoneNormalizeQqMessages(raw) {
       if (role === 'assistant' && name) return { role, content, name };
       return { role, content };
     })
-    .filter(Boolean)
-    .slice(-200);
+    .filter(Boolean);
 }
 
 function iphoneNormalizeQqFriend(raw) {
@@ -336,9 +355,7 @@ function iphoneNormalizeQqFriend(raw) {
     name,
     qqId: String(source.qqId || '').replace(/\D/g, '').slice(0, 12),
     avatar: iphoneNormalizeQqAvatar(source.avatar),
-    messages: iphoneNormalizeQqMessages(source.messages),
-    // 已同步进 iPhone_Message 楼层的消息条数（去重游标：每次只追加新消息）。
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeQqMessages),
   };
 }
 
@@ -354,9 +371,7 @@ function iphoneNormalizeQqGroup(raw, friendIds) {
     avatar: iphoneNormalizeQqAvatar(source.avatar),
     // 成员只保留仍存在的好友 id 并去重（好友被删后群成员自动收缩）
     memberIds: [...new Set(members.map(String).filter((id) => friendIds.has(id)))],
-    messages: iphoneNormalizeQqMessages(source.messages),
-    // 已同步进 iPhone_Message 楼层的消息条数（去重游标），与好友同义。
-    floorSynced: Math.max(0, Math.floor(Number(source.floorSynced) || 0)),
+    ...iphoneChatHistory(source, iphoneNormalizeQqMessages),
   };
 }
 
@@ -461,11 +476,29 @@ function iphoneSetQqData(qqScreen, next) {
 // 标签，同楼层的多个会话记录按段分开。
 // 单条队列串行执行：聊天页发送与回复两条同步不会交错，也绝不相互吞掉。
 let iphoneQqFloorSyncChain = Promise.resolve();
+function iphoneQueueFloorSync(run, failureMessage) {
+  const checkChat = iphoneCaptureChat();
+  const guarded = async () => {
+    try {
+      checkChat();
+      await run();
+    } catch (error) {
+      iphoneLog('warn', failureMessage, error);
+    }
+  };
+  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
+  return iphoneQqFloorSyncChain;
+}
+
 function iphoneSyncQqChatFloor(entityId) {
+  return iphoneSyncChatFloor(entityId, 'qq', 'QQ');
+}
+
+function iphoneSyncChatFloor(entityId, app, label) {
   const run = async () => {
     const ctx = iphoneGetFloorChatContext();
     if (!ctx || !entityId) return; // 无宿主（test.html 裸预览）：静默跳过
-    const stored = iphoneGetQqStorage().qqData;
+    const stored = iphoneGetQqStorage()[app + 'Data'];
     // 好友优先；群聊（v0.12.0 起）有自己的聊天记录与楼层游标
     const friend = Array.isArray(stored?.friends)
       ? stored.friends.find((f) => f && f.id === entityId)
@@ -494,43 +527,26 @@ function iphoneSyncQqChatFloor(entityId) {
       return `${speaker}：「${sanitizeContent(msg.content)}」`;
     });
     const sectionHeader = isGroup
-      ? `群「${sanitizeName(entity.name, '群聊')}」的QQ群聊记录：`
-      : `与「${speakerName}」的QQ聊天记录：`;
+      ? `群「${sanitizeName(entity.name, '群聊')}」的${label}群聊记录：`
+      : `与「${speakerName}」的${label}聊天记录：`;
     // 本段的标签（v0.21.0，v0.23.0 起方括号）：如 [QQ_私聊_小明] / [QQ_群聊_同学群]，
     // 段头仍在标签内首行（标签是段的分隔，段头是可读的标题，两者都在）。
-    const sectionTag = (isGroup
-      ? IPHONE_FLOOR_SECTION_TAG_HEADS.qqGroup
-      : IPHONE_FLOOR_SECTION_TAG_HEADS.qqChat)
-      .replace('{name}', iphoneFloorSectionTagName(entity.name, isGroup ? '未知群聊' : '未知联系人'));
+    const template = IPHONE_FLOOR_SECTION_TAG_HEADS[app + (isGroup ? 'Group' : 'Chat')];
+    const sectionTag = template.replace('{name}', iphoneFloorSectionTagName(entity.name, isGroup ? '未知群聊' : '未知联系人'));
     const chat = ctx.chat;
     const last = chat[chat.length - 1];
-    // 首尾去空白：包裹时补的换行不算楼层内容，反复追加也不会在标签内积累空行。
     const existingInner = last ? iphoneExtractMessageFloorInner(last.mes) : null;
-    if (existingInner == null) {
-      // 最新楼层不是 iPhone_Message 楼层：新建（floorSynced 之前的旧记录一并补写）。
-      const sections = [{ tag: sectionTag, header: sectionHeader, lines }];
-      await iphoneAppendChatFloor(ctx, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    } else {
-      // 已是 iPhone_Message 楼层：按段切开，本会话的段（标签或段头认出，旧格式的
-      // 裸段顺带补上标签完成迁移）续写新对话并挪到楼层末尾；没有本段就新开一段。
-      // 同一会话永远只有一段、一个标签，不会像 v0.18.0 前那样每轮另起一个段头。
-      const sections = iphoneFloorParseInner(existingInner);
-      iphoneFloorUpsertSection(sections, sectionTag, sectionHeader, lines);
-      await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections)));
-    }
+    const sections = existingInner == null ? [] : iphoneFloorParseInner(existingInner);
+    iphoneFloorUpsertSection(sections, sectionTag, sectionHeader, lines, entity, isGroup ? stored.groups : stored.friends);
+    const text = iphoneWrapMessageFloorInner(iphoneFloorBuildInner(sections));
+    // 楼层写入和游标更新必须在同一次同步操作中完成。等待宿主落盘期间，
+    // 新消息可能已替换存档里的实体，届时再修改旧引用就会重复追加。
     entity.floorSynced = entity.messages.length;
-    iphoneSaveQqStorage();
-    iphoneLog('info', `已同步 ${newMessages.length} 条QQ聊天记录到 iPhone_Message 楼层`);
+    if (existingInner == null) await iphoneAppendChatFloor(ctx, text);
+    else await iphoneUpdateChatFloor(ctx, chat.length - 1, text);
+    iphoneLog('info', `已同步 ${newMessages.length} 条${label}聊天记录到 iPhone_Message 楼层`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步QQ聊天记录到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, `同步${label}聊天记录到 iPhone_Message 楼层失败`);
 }
 
 // ---------- QQ空间动态楼层同步（v0.14.0；v0.17.0 起整段重写；v0.21.0 起段标签） ----------
@@ -609,15 +625,7 @@ function iphoneSyncQqDynamicsFloor() {
     await iphoneUpdateChatFloor(ctx, chat.length - 1, iphoneWrapMessageFloorInner(next));
     iphoneLog('info', `已更新QQ空间动态段到 iPhone_Message 楼层（${dynamics.length} 条动态）`);
   };
-  const guarded = async () => {
-    try {
-      await run();
-    } catch (error) {
-      iphoneLog('warn', '同步QQ空间动态到 iPhone_Message 楼层失败', error);
-    }
-  };
-  iphoneQqFloorSyncChain = iphoneQqFloorSyncChain.then(guarded, guarded);
-  return iphoneQqFloorSyncChain;
+  return iphoneQueueFloorSync(run, '同步QQ空间动态到 iPhone_Message 楼层失败');
 }
 
 // ---------- QQ空间动态生成（v0.14.0：下拉刷新调用一次对话 API） ----------
@@ -632,6 +640,7 @@ function iphoneSyncQqDynamicsFloor() {
 // 一条动态——指令收窄成单人，名单与点赞/评论人仍用完整联系人名单，模型没写对
 // 发布者就报错让用户重试（不能把别人的动态混进 TA 的空间）。
 async function iphoneGenerateQqDynamics(ownerId) {
+  const checkChat = iphoneCaptureChat();
   const data = iphoneGetQqData();
   const friends = data.friends;
   if (!friends.length) throw new Error('还没有联系人，无法生成动态');
@@ -739,10 +748,12 @@ async function iphoneGenerateQqDynamics(ownerId) {
   const userContent = owner
     ? `请根据以上信息，为 ${owner.name} 的 QQ 空间生成一条新的动态，只由 ${owner.name} 发布。`
     : `请根据以上信息，为 QQ 空间生成新的动态。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
   // 先按动态区块格式解析（自带点赞 / 评论）；模型没按格式输出时回退聊天行格式，
   // 退化成纯文字动态（无点赞无评论）
   let parsed = iphoneParseQqDynamicsReply(reply);
@@ -814,6 +825,7 @@ async function iphoneGenerateQqDynamics(ownerId) {
 // 被回复人可以是玩家 / 贴主 / 评论区里的联系人，其余降级成普通评论；模型没按
 // 格式输出时整段作为贴主的一条回复兜底，保证玩家留言总有回应。
 async function iphoneGenerateQqDynamicReply(dyn) {
+  const checkChat = iphoneCaptureChat();
   const settings = iphoneGetSettings();
   const data = iphoneGetQqData();
   const friends = data.friends;
@@ -940,10 +952,12 @@ async function iphoneGenerateQqDynamicReply(dyn) {
   if (replyFormat) sysParts.push(`以下是回复格式要求，必须严格遵守：\n<output_format>\n${resolve(replyFormat)}\n</output_format>`);
 
   const userContent = `${playerDesc}在评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+  checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userContent },
   ]);
+  checkChat();
 
   const friendNames = new Set(friends.map((f) => String(f.name || '').trim()).filter(Boolean));
   // 去重键：名字的原始写法与解析后写法各记一份（旧数据里的 {{user}} 宏与当前
@@ -1558,7 +1572,8 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
   // 消息流：按聊天记录渲染气泡（我方右蓝、对方/群成员左白带头像），无记录以系统行开场
   const stream = document.createElement('div');
   stream.className = 'iphone-qqc__stream';
-  const messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
+  const version = iphoneConversationVersion('Qq:' + entity.id);
+  let messages = Array.isArray(entity.messages) ? entity.messages.slice() : [];
   const scrollStreamToBottom = () => { stream.scrollTop = stream.scrollHeight; };
 
   // 群聊成员头像表：发言人名字 → 好友头像；查不到（名单外名字）由头像构建器
@@ -1722,12 +1737,28 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
     if (!target) return;
     target.messages = messages.slice();
     iphoneSetQqData(qqScreen, data);
+    messages = messages.slice(-IPHONE_CHAT_HISTORY_LIMIT);
+  };
+
+  // 等待期间可能退出并重开了会话。以最新存档为准，回复追加后通知当前页面。
+  const reloadMessages = () => {
+    const current = findEntity(iphoneGetQqData());
+    if (!current) return false;
+    messages = current.messages;
+    return true;
+  };
+  view._refreshConversation = (id) => {
+    if (entity.id !== id || !reloadMessages()) return;
+    renderMessages();
+    if (typingRow) stream.appendChild(typingRow);
+    scrollStreamToBottom();
   };
 
   // 清空聊天消息（好友资料页「清空聊天消息」经 onMenu 传出的 chatApi 调用）：
   // 本地数组、qqData 与楼层游标一起清零——楼层已写入的旧行保留，之后的新消息
   // 从空记录续写，不会把旧行重写一遍。
   const clearMessages = () => {
+    version.value += 1;
     messages.length = 0;
     const data = iphoneGetQqData();
     const target = findEntity(data);
@@ -1764,7 +1795,7 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
   const sendMessage = async () => {
     if (sending) return;
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || !reloadMessages()) return;
     input.value = '';
     refreshSendState();
     messages.push({ role: 'user', content: text });
@@ -1778,8 +1809,13 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
     try {
       // system（角色扮演指令 / 结构说明 / 扮演与对白指导 / 群成员列表 / 世界书 /
       // 酒馆 history / 记录楼层 / 输出格式，各段 XML 包裹）+ 按格式排版的会话记录
+      const checkChat = iphoneCaptureChat();
+      const started = version.value;
       const requestMessages = await iphoneBuildQqChatRequestMessages(entity, messages);
+      checkChat();
       const reply = await iphoneRequestChatCompletion(iphoneGetSettings(), requestMessages);
+      checkChat();
+      if (started !== version.value || !reloadMessages()) return;
       // 约定格式 `名：「内容」` 每行一条：解析成多条消息（无格式行则整段兜底一条）；
       // 群聊带发言人名字，解析不到名字时沿用上一条 / 落到成员列表第一位
       if (isGroup) {
@@ -1799,6 +1835,8 @@ function iphoneQqBuildChatView(entity, icons, onBack, onMenu, qqScreen) {
       }
       persistMessages();
       renderMessages();
+      const active = document.querySelector('.iphone-qqc');
+      if (active !== view) active?._refreshConversation?.(entity.id);
       void iphoneSyncQqChatFloor(entity.id);
     } catch (error) {
       renderMessages();
@@ -2319,7 +2357,9 @@ function iphoneQqBuildQzoneView(icons, onBack, onOpenProfile, identity, qqScreen
       renderFeed();
       void iphoneSyncQqDynamicsFloor();
       try {
+        const checkChat = iphoneCaptureChat();
         const created = await iphoneGenerateQqDynamicReply(target);
+        checkChat();
         const data = iphoneGetQqData();
         const t2 = data.dynamics.find((d) => d.id === dyn.id);
         if (!t2) return;
@@ -2413,7 +2453,9 @@ function iphoneQqBuildQzoneView(icons, onBack, onOpenProfile, identity, qqScreen
         let failText = '';
         try {
           // 访客空间只让 TA 发一条；我的空间照旧挑 1~3 位联系人
+          const checkChat = iphoneCaptureChat();
           const created = await iphoneGenerateQqDynamics(visitorId);
+          checkChat();
           const data = iphoneGetQqData();
           iphoneSetQqData(qqScreen, { ...data, dynamics: [...data.dynamics, ...created] });
           renderFeed();
