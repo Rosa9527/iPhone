@@ -1,11 +1,11 @@
 // ===== iPhone（悬浮球手机）index.js — 构建产物，勿手改 =====
-// 构建时间: 2026-12-12 14:23:42 · 文件数: 12 · 指纹: 39a74c32
+// 构建时间: 2026-12-12 14:39:35 · 文件数: 12 · 指纹: 1f4df90e
 
 // ===== js/constants.js =====
 // ===== iPhone（悬浮球手机）全局常量 =====
 const IPHONE_MODULE_NAME = 'iPhone';
 const IPHONE_MODULE_DISPLAY_NAME = 'iPhone';
-const IPHONE_MODULE_VERSION = '1.0.4';
+const IPHONE_MODULE_VERSION = '1.0.5';
 
 // ---------- DOM ID ----------
 // 全部加 iphone- 前缀，避免与宿主（SillyTavern / TauriTavern）或其他扩展冲突。
@@ -14369,6 +14369,10 @@ function iphoneNormalizeXhsComment(raw) {
   const text = String(raw.text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, IPHONE_XHS_COMMENT_CAP);
   if (!name || !text) return null;
   const out = { name, text };
+  // 新评论有独立 ID。自己发出的评论和收到的回复，在改昵称后仍保持原归属。
+  if (raw.id) out.id = String(raw.id);
+  if (raw.mine === true) out.mine = true;
+  if (raw.replyToMe === true) out.replyToMe = true;
   const replyName = String(raw.replyName ?? raw.reply ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 24);
   if (replyName && replyName !== name) out.replyName = replyName;
   const ts = Math.max(0, Math.floor(Number(raw.ts) || 0));
@@ -14439,6 +14443,7 @@ function iphoneNormalizeXhsNote(raw) {
     likeMine: Boolean(source.likeMine),
     collectMine: Boolean(source.collectMine),
     private: Boolean(source.private),
+    ...(source.reachTs > 0 ? { reachTs: Number(source.reachTs) } : {}),
   };
 }
 
@@ -14504,11 +14509,10 @@ function iphoneNormalizeXhsData(raw) {
   };
 }
 
-// 未读列表：按类型过滤掉看过的 id（顺序沿用收集时的时序）。没有 msgRead 的老存档
-// 视为全部未读——装上插件时的未读数是真实数据推出来的，不该凭空清零。
+// 未读按类型过滤掉看过的 ID，升级前笔记的统计汇总默认已读。
 function iphoneXhsUnreadOf(inbox, msgRead, type) {
   const seen = new Set(msgRead?.[type] || []);
-  return (inbox[type] || []).filter((item) => !seen.has(item.id));
+  return (inbox[type] || []).filter((item) => !item.historical && !seen.has(item.id));
 }
 
 // 未读总数：底栏「消息」数字气泡与首页头像角标都用它。三类都清零 → 0 →
@@ -14521,12 +14525,11 @@ function iphoneXhsUnreadTotal(data) {
 
 // 把某个入口当前的全部通知标记成已读并落盘。返回是否有变化（没变化就不必重渲染）。
 // 在「点开子页」这一刻记账而不是关闭时：真机点进去红点当场就没了。
-function iphoneXhsMarkInboxRead(type) {
+function iphoneXhsMarkInboxRead(type, itemId = null) {
   const data = iphoneGetXhsData();
-  const seen = new Set(data.msgRead[type] || []);
-  const ids = (iphoneXhsCollectNotifications(data)[type] || [])
-    .map((item) => item.id)
-    .filter((id) => !seen.has(id));
+  const ids = iphoneXhsUnreadOf(iphoneXhsCollectNotifications(data), data.msgRead, type)
+    .map(item => item.id)
+    .filter(id => itemId == null || id === itemId);
   if (!ids.length) return false;
   const next = {
     ...data,
@@ -14615,12 +14618,12 @@ function iphoneResolveXhsPlayerAuthor(name) {
   return value;
 }
 
-function iphoneIsXhsPlayerAuthor(name) {
+function iphoneIsXhsPlayerAuthor(name, aliases = null) {
   const value = String(name || '').trim();
   if (!value) return false;
   if (/\{\{user\}\}/i.test(value) || iphoneIsQqLegacyPlayerName(value)) return true;
-  const aliases = new Set([iphoneGetTavernUserName(), iphoneGetXhsProfile().name].filter(Boolean));
-  return aliases.has(value);
+  if (aliases) return aliases.has(value);
+  return value === iphoneGetTavernUserName() || value === iphoneGetXhsProfile().name;
 }
 
 function iphoneUpdateXhsProfile(xhsScreen, patch) {
@@ -14857,15 +14860,14 @@ function iphoneXhsCollectCount(note) {
   return (Number(note?.collects) || 0) + (note?.collectMine ? 1 : 0);
 }
 
-// 「我」的粉丝数：由自己笔记的互动量派生（12 个赞 / 藏 ≈ 1 个粉丝），没人互动就没有
-// 粉丝。「我」页的三栏统计与发帖时的起量都用它，两处永远同一个数（v0.41.0 起抽成
-// 函数，此前只在「我」页里内联算过一次）。
+// 账号统计和通知共用一套口径。只算公开笔记收到的互动，排除自己的赞和收藏。
+function iphoneXhsNoteFans(note) {
+  if (note.authorId !== '__me__' || note.private) return 0;
+  return Math.floor(((Number(note.likes) || 0) + (Number(note.collects) || 0)) / IPHONE_XHS_ME_REACH.fansDivisor);
+}
+
 function iphoneXhsFanCount(data) {
-  return (data?.notes || []).reduce((sum, note) => (
-    note.authorId === '__me__'
-      ? sum + Math.floor((iphoneXhsLikeCount(note) + iphoneXhsCollectCount(note)) / IPHONE_XHS_ME_REACH.fansDivisor)
-      : sum
-  ), 0);
+  return (data?.notes || []).reduce((sum, note) => sum + iphoneXhsNoteFans(note), 0);
 }
 
 // 玩家自己发帖后的初始互动量（v0.41.0）：按当前粉丝数起量——粉丝越多，一条普通笔记
@@ -15107,6 +15109,7 @@ async function iphoneGenerateXhsNotes(xhsScreen) {
         replyName = rawReply;
       }
       const comment = iphoneNormalizeXhsComment({
+        id: iphoneXhsGenId('xc'),
         name: cname,
         text: rawComment.text,
         replyName: replyName || undefined,
@@ -15235,7 +15238,7 @@ async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } 
 
   const userContent = published
     ? `${playerDesc}刚刚发布了这篇笔记（作者就是 TA 本人），请根据以上信息生成新的网友评论。`
-    : `${playerDesc}在这篇笔记的评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。`;
+    : `${playerDesc}在这篇笔记的评论区留下了新评论（评论区最后一条），请根据以上信息生成新的评论回复。直接回复玩家时请写「网友昵称 回复 ${customNick || playerName}：内容」，方便玩家收到通知。`;
   checkChat();
   const reply = await iphoneRequestChatCompletion(settings, [
     { role: 'system', content: sysParts.join('\n\n') },
@@ -15270,20 +15273,23 @@ async function iphoneGenerateXhsComments(note, xhsScreen, { published = false } 
     const knownReply = replyName && replyName !== name
       && (iphoneIsXhsPlayerAuthor(replyName) || playerAliases.has(replyName)
         || knownNames.has(replyName) || replyName === author.name);
-    created.push(knownReply
-      ? { name, text, replyName, ts: Date.now() }
-      : { name, text, ts: Date.now() });
+    const comment = { id: iphoneXhsGenId('xc'), name, text, ts: Date.now() };
+    if (knownReply) {
+      comment.replyName = replyName;
+      if (iphoneIsXhsPlayerAuthor(replyName)) comment.replyToMe = true;
+    }
+    created.push(comment);
   }
   let fallbackUsed = false;
   if (!created.length) {
     // 玩家自己发的笔记不能走「兜底成作者回复」：那篇的作者就是玩家，兜底等于替玩家
     // 发言（也与「不要替玩家说话」的指导相冲突），解析不了就直接失败、由调用方提示。
-    if (published) throw new Error('AI 没有返回有效的网友评论（需要「评论人：内容」格式的行）。');
+    if (published || author.mine) throw new Error('AI 没有返回有效的网友评论（需要「评论人：内容」格式的行）。');
     const whole = String(reply ?? '').replace(/\s+/g, ' ').trim()
       .replace(/^[^：:\n]{1,30}?(?:\s+回复\s+[^：:\n]{1,30}?)?\s*[:：]\s*/, '')
       .slice(0, IPHONE_XHS_COMMENT_CAP);
     if (!whole) throw new Error('AI 没有返回有效回复内容。');
-    created.push({ name: author.name, text: whole, ts: Date.now() });
+    created.push({ id: iphoneXhsGenId('xc'), name: author.name, text: whole, replyName: playerAuthor, replyToMe: true, ts: Date.now() });
     fallbackUsed = true;
   }
   iphoneSetXhsData(xhsScreen, fresh);
@@ -15770,7 +15776,7 @@ function iphoneXhsBuildNoteView({ icons, screen, onClose, onChanged }) {
   function buildCommentRow(data, note, comment, index) {
     const row = document.createElement('div');
     row.className = 'iphone-xhs__c';
-    const isMe = iphoneIsXhsPlayerAuthor(comment.name);
+    const isMe = comment.mine || iphoneIsXhsPlayerAuthor(comment.name);
     row.appendChild(isMe
       ? iphoneXhsBuildMeAvatar(iphoneGetXhsProfile())
       : iphoneXhsBuildNetizenAvatar(data, comment.name));
@@ -16017,7 +16023,7 @@ function iphoneXhsBuildNoteView({ icons, screen, onClose, onChanged }) {
       sendBtn.disabled = false;
       return;
     }
-    target.comments = [...target.comments, { name: playerAuthor, text, ts: Date.now() }].slice(-40);
+    target.comments = [...target.comments, { id: iphoneXhsGenId('xc'), mine: true, name: playerAuthor, text, ts: Date.now() }].slice(-40);
     iphoneSetXhsData(screen, withPlayer);
     void iphoneSyncXhsNotesFloor();
     input.value = '';
@@ -16066,45 +16072,62 @@ function iphoneXhsBuildNoteView({ icons, screen, onClose, onChanged }) {
 }
 
 // ---------- 消息页 ----------
-// 三条聚合入口（赞和收藏 / 新增关注 / 评论和@）+ 消息列表。列表内容全部从真实
-// 数据派生：玩家点过的赞与收藏、关注过的博主、笔记下的评论往来——不编造数据。
+// 只匹配独立的 @署名，避免把 @小林子 或邮箱地址当成 @小林。
+function iphoneXhsMentionPattern(aliases) {
+  const names = [...aliases].filter(Boolean).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`(?:^|[^a-zA-Z0-9_])[@＠](?:${names.join('|')})(?![\\p{L}\\p{N}_])`, 'iu');
+}
+
+// 赞、藏和粉丝目前只有发布时的模拟总量。按笔记汇总，不虚构互动账号。
+// 老笔记没有 reachTs，保留统计但不补发未读。旧评论沿用原 ID，兼容已读和清空记录。
 function iphoneXhsCollectNotifications(data) {
   const likes = [];
   const follows = [];
   const comments = [];
+  const aliases = new Set([iphoneGetXhsProfile().name, iphoneGetTavernUserName(), IPHONE_XHS_USER_MACRO]);
+  const mention = iphoneXhsMentionPattern(aliases);
   for (const note of [...data.notes].reverse()) {
-    const author = iphoneXhsAuthorOf(data, note);
-    if (note.likeMine) {
-      likes.push({ id: `lk-${note.id}`, type: 'likes', name: author.name, noteId: note.id, ts: note.ts, text: `你赞了「${note.title || note.text}」` });
-    }
-    if (note.collectMine) {
-      likes.push({ id: `cl-${note.id}`, type: 'likes', name: author.name, noteId: note.id, ts: note.ts, text: `你收藏了「${note.title || note.text}」` });
+    if (note.private) continue;
+    const mine = note.authorId === '__me__';
+    const title = Array.from(note.title || note.text);
+    const subject = `「${title.slice(0, 18).join('')}${title.length > 18 ? '…' : ''}」`;
+    if (mine) {
+      const common = { noteId: note.id, ts: note.reachTs || note.ts, historical: !note.reachTs };
+      const counts = [];
+      if (note.likes) counts.push(`${note.likes} 个赞`);
+      if (note.collects) counts.push(`${note.collects} 次收藏`);
+      if (counts.length) {
+        likes.push({ ...common, id: `received-${note.id}`, type: 'likes', name: '赞和收藏',
+          text: `你的笔记${subject}收到了 ${counts.join('、')}` });
+      }
+      const fans = iphoneXhsNoteFans(note);
+      if (fans) {
+        follows.push({ ...common, id: `fans-${note.id}`, type: 'follows', name: '新增关注',
+          text: `${fans} 人通过笔记${subject}关注了你` });
+      }
     }
     for (const comment of note.comments) {
-      if (iphoneIsXhsPlayerAuthor(comment.name)) continue;
+      if (comment.mine || iphoneIsXhsPlayerAuthor(comment.name, aliases)) continue;
+      const reply = comment.replyToMe || iphoneIsXhsPlayerAuthor(comment.replyName, aliases);
+      const mentioned = mention.test(comment.text);
+      if (!reply && !mentioned && (!mine || comment.replyName)) continue;
+      const action = reply ? '回复了你的评论' : mentioned ? '在评论中提到了你' : `评论了你的笔记${subject}`;
       comments.push({
-        id: `cm-${note.id}-${comment.name}-${comment.text.slice(0, 8)}`,
+        id: comment.id ? `reply-${note.id}-${comment.id}` : `cm-${note.id}-${comment.name}-${comment.text.slice(0, 8)}`,
         type: 'comments',
         name: comment.name,
         noteId: note.id,
         ts: comment.ts || note.ts,
-        text: comment.replyName && iphoneIsXhsPlayerAuthor(comment.replyName)
-          ? `回复了你的评论：${comment.text}`
-          : `评论了「${note.title || note.text}」：${comment.text}`,
+        text: `${action}：${comment.text}`,
       });
     }
-  }
-  for (const id of data.following) {
-    const netizen = data.netizens.find((n) => n.id === id);
-    if (!netizen) continue;
-    follows.push({ id: `fw-${id}`, type: 'follows', name: netizen.name, noteId: '', ts: 0, text: '你关注了 TA' });
   }
   const byTs = (a, b) => (b.ts || 0) - (a.ts || 0);
   // 收口时按清空账本过滤：被「清空」掉的通知按 id 移出列表（底层数据不动，
   // 只是消息页不再出现；之后新产生的互动 id 不同，照常进来）。
   const out = {
     likes: likes.sort(byTs).slice(0, 30),
-    follows: follows.slice(0, 30),
+    follows: follows.sort(byTs).slice(0, 30),
     comments: comments.sort(byTs).slice(0, 30),
   };
   for (const entry of IPHONE_XHS_MSG_ENTRIES) {
@@ -16112,6 +16135,15 @@ function iphoneXhsCollectNotifications(data) {
     out[entry.id] = out[entry.id].filter((item) => !gone.has(item.id));
   }
   return out;
+}
+
+function iphoneXhsNotificationIcon(data, item, icons) {
+  if (item.type === 'comments') return iphoneXhsBuildNetizenAvatar(data, item.name);
+  const icon = document.createElement('span');
+  const likes = item.type === 'likes';
+  icon.className = 'iphone-xhs__msg-ico iphone-xhs__msg-ico--row ' + (likes ? 'is-pink' : 'is-blue');
+  icon.innerHTML = likes ? icons.heartSquare : icons.followSquare;
+  return icon;
 }
 
 function iphoneXhsBuildMessagesPage({ icons, onOpenNote, onOpenInbox }) {
@@ -16194,7 +16226,7 @@ function iphoneXhsBuildMessagesPage({ icons, onOpenNote, onOpenInbox }) {
     for (const item of all) {
       const row = document.createElement('div');
       row.className = 'iphone-xhs__msg-row';
-      row.appendChild(iphoneXhsBuildNetizenAvatar(data, item.name));
+      row.appendChild(iphoneXhsNotificationIcon(data, item, icons));
       const body = document.createElement('div');
       body.className = 'iphone-xhs__msg-body';
       const name = document.createElement('p');
@@ -16213,7 +16245,7 @@ function iphoneXhsBuildMessagesPage({ icons, onOpenNote, onOpenInbox }) {
         row.addEventListener('click', () => {
           const fresh = iphoneGetXhsData();
           const note = fresh.notes.find((n) => n.id === item.noteId);
-          if (note) onOpenNote(note);
+          if (note) onOpenNote(note, item);
         });
       }
       list.appendChild(row);
@@ -16384,7 +16416,7 @@ function iphoneXhsBuildMePage({ icons, onOpenNote, onEditProfile }) {
     }
     // 粉丝数由「我」自己的笔记互动量派生（没人互动就没有粉丝），获赞与收藏是
     // 全部笔记的点赞 + 收藏合计（粉丝数的算法见 iphoneXhsFanCount）
-    const likes = mine.reduce((sum, n) => sum + iphoneXhsLikeCount(n) + iphoneXhsCollectCount(n), 0);
+    const likes = mine.reduce((sum, n) => sum + (n.private ? 0 : n.likes + n.collects), 0);
     const fans = iphoneXhsFanCount(data);
     const set = (key, value) => {
       const el = page.querySelector(`[data-xhs-stat-${key}]`);
@@ -16834,10 +16866,12 @@ function iphoneXhsBuildComposeView({ icons, screen, onClose, onPublished }) {
     // 「仅自己可见」的笔记没人看得到，所以保持 0 赞 0 藏（也不调 API 生成评论）。
     const isPrivate = Boolean(privateBox.checked);
     const stats = isPrivate ? { likes: 0, collects: 0 } : iphoneXhsRollMeNoteStats(iphoneXhsFanCount(data));
+    const now = Date.now();
     const note = iphoneNormalizeXhsNote({
       id: iphoneXhsGenId('n'),
       authorId: '__me__',
-      ts: Date.now(),
+      ts: now,
+      reachTs: isPrivate ? 0 : now,
       coverId,
       textOnly,
       title,
@@ -16945,7 +16979,7 @@ function iphoneXhsBuildInboxView({ icons, onClose, onOpenNote, onChanged }) {
     for (const item of items) {
       const row = document.createElement('div');
       row.className = 'iphone-xhs__msg-row';
-      row.appendChild(iphoneXhsBuildNetizenAvatar(data, item.name));
+      row.appendChild(iphoneXhsNotificationIcon(data, item, icons));
       const body = document.createElement('div');
       body.className = 'iphone-xhs__msg-body';
       const name = document.createElement('p');
@@ -16969,6 +17003,12 @@ function iphoneXhsBuildInboxView({ icons, onClose, onOpenNote, onChanged }) {
       }
       listEl.appendChild(row);
     }
+  };
+  // 异步评论可能在收件箱已打开时到达。只有该列表真正可见时才自动标为已读。
+  view._refreshInbox = () => {
+    if (!view.classList.contains('is-open') || !confirmBox.hidden) return;
+    iphoneXhsMarkInboxRead(currentType);
+    view._open(currentType, titleEl.textContent);
   };
   view.querySelector('.iphone-xhs__prof-back').addEventListener('click', () => onClose?.());
   clearBtn.addEventListener('click', () => {
@@ -17012,7 +17052,12 @@ function buildXhsAppScreen() {
     screen,
     onClose: () => {
       noteView.classList.remove('is-open');
-      setOverlay(false);
+      const inInbox = inboxView.classList.contains('is-open');
+      setOverlay(inInbox);
+      if (inInbox) {
+        inboxView._refreshInbox();
+        renderHeaderBadges();
+      }
     },
     onChanged: () => screen._renderXhs?.(),
   });
@@ -17043,7 +17088,10 @@ function buildXhsAppScreen() {
   const pageMarket = iphoneXhsBuildMarketPage(icons);
   const pageMessages = iphoneXhsBuildMessagesPage({
     icons,
-    onOpenNote: openNote,
+    onOpenNote: (note, item) => {
+      if (iphoneXhsMarkInboxRead(item.type, item.id)) renderHeaderBadges();
+      openNote(note);
+    },
     onOpenInbox: (type, label) => {
       // 点进去即算看过：三条聚合入口各自的红点、底栏「消息」的数字气泡、
       // 首页头像上的「更新」角标都跟着重算（三个都看过 → 底栏红点消失）
@@ -17142,6 +17190,7 @@ function buildXhsAppScreen() {
         </div>
       `;
       // 头像即「我」的个人入口：气泡是 <i>，头像作为按钮首个子元素插进去
+      header.querySelector('.iphone-xhs__hdnote').addEventListener('click', () => switchXhsTab(3));
       const hdMe = header.querySelector('.iphone-xhs__hdme');
       if (hdMe) {
         const avatarEl = iphoneXhsBuildMeAvatar(iphoneGetXhsProfile());
@@ -17251,8 +17300,9 @@ function buildXhsAppScreen() {
   listView.appendChild(tabbar);
 
   screen.appendChild(listView);
-  screen.appendChild(noteView);
+  // 同层级下，通知打开的笔记要盖在收件箱上，返回后仍停留在原来的通知列表。
   screen.appendChild(inboxView);
+  screen.appendChild(noteView);
   screen.appendChild(profileView);
   screen.appendChild(composeView);
   screen.appendChild(toast);
@@ -17261,6 +17311,7 @@ function buildXhsAppScreen() {
     pageHome._render();
     pageMe._render();
     noteView._render();
+    if (!noteView.classList.contains('is-open')) inboxView._refreshInbox();
     // 消息页与三处红点都随数据（含未读态）走，一并在这里刷新
     renderHeaderBadges();
   };

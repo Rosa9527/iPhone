@@ -42,6 +42,99 @@ async function run() {
       const requests = [];
       window.iphoneRequestChatCompletion = () => new Promise(resolve => requests.push(resolve));
 
+      // 小红书消息只统计收到的互动。旧存档原有的「已读/清空」账本仍可用。
+      {
+        const own = { id: 'mine', authorId: '__me__', title: '旧帖', likes: 11, collects: 1 };
+        const other = { id: 'other', authorId: 'a', authorName: '甲', title: '路人笔记', ts: Date.now() };
+        const quiet = { ...own, id: 'private', private: true, reachTs: Date.now(),
+          comments: [{ name: '乙', text: '@林小满 私密' }] };
+        const inbox = () => iphoneXhsCollectNotifications(iphoneGetXhsData());
+        const unread = () => iphoneXhsUnreadTotal(iphoneGetXhsData());
+        iphoneSetXhsData(null, {
+          netizens: [{ id: 'a', name: '甲' }],
+          notes: [quiet, own, { ...other, comments: [
+            { name: '乙', text: '路人评论' }, { name: '丙', replyName: '乙', text: '路人对话' },
+            { name: '乙', text: '@林小满满 同名前缀' }, { name: '甲', text: '旧回复', replyName: '林小满' },
+            { name: '丙', text: '@林小满 旧提及' },
+          ] }],
+          msgRead: { comments: ['cm-other-甲-旧回复'] },
+          msgDeleted: { comments: ['cm-other-丙-@林小满 旧提及'] },
+        });
+        const app = buildXhsAppScreen();
+        document.body.appendChild(app);
+        const find = selector => app.querySelector('.iphone-xhs__' + selector);
+        const click = selector => find(selector).click();
+        check(!unread() && !find('tab-badge') && inbox().comments.length === 1, '兼容旧消息与私密笔记');
+        check(inbox().likes.length === 1 && inbox().follows.length === 1 && iphoneXhsFanCount(iphoneGetXhsData()) === 1,
+          '旧帖保留已读汇总，私密帖不计粉丝');
+        app._openXhsNote(1);
+        click('note-like');
+        click('note-collect');
+        click('author-follow');
+        const after = iphoneGetXhsData();
+        check(after.following.includes('a') && after.notes.at(-1).likeMine && after.notes.at(-1).collectMine,
+          '主动互动照常保存');
+        check(!unread() && !find('tab-badge') && inbox().likes.length === 1 && inbox().follows.length === 1,
+          '主动互动不通知自己');
+        find('note-input').value = '求地址';
+        click('note-send');
+        await until(() => requests.length);
+        check(!unread(), '自己评论不通知');
+        requests.shift()('甲 回复 林小满：地址我发给你啦！\n乙：我也在附近\n丙：＠林小满，记得看时间');
+        await until(() => unread() === 2);
+        check(find('tab-badge').textContent === '2' && inbox().comments.length === 3,
+          '只通知明确回复与提及');
+        click('note-back');
+        click('hdnote');
+        check(find('msg-entry:last-child .iphone-xhs__msg-num').textContent === '2', '消息入口计数');
+        click('msg-entry:last-child');
+        check(!unread() && !find('tab-badge'), '查看评论清除未读');
+        click('inbox-list .iphone-xhs__msg-row');
+        check(find('noteview').classList.contains('is-open') &&
+          Boolean(find('inbox').compareDocumentPosition(find('noteview')) & Node.DOCUMENT_POSITION_FOLLOWING),
+          '通知打开对应笔记并置于列表上方');
+        click('note-back');
+        check(find('inbox').classList.contains('is-open'), '笔记返回原通知列表');
+        click('inbox-clear');
+        click('inbox-confirm-ok');
+        check(!inbox().comments.length && iphoneGetXhsData().notes.at(-1).comments.length === 9,
+          '清空消息不删原始评论');
+        click('inbox .iphone-xhs__prof-back');
+        app._openXhsCompose();
+        find('compose-text').value = '我刚发的公开笔记';
+        find('compose-text').dispatchEvent(new Event('input'));
+        click('compose-pub');
+        await until(() => requests.length);
+        const post = iphoneGetXhsData().notes.at(-1);
+        check(unread() === 2 && inbox().likes[0].text.includes(post.likes + ' 个赞')
+          && inbox().follows[0].text.includes(iphoneXhsNoteFans(post) + ' 人通过'), '新帖收到赞藏与关注汇总');
+        requests.shift()('甲：这篇笔记写得真好呀\n甲：这篇笔记写得真好啊\n乙 回复 甲：我也觉得');
+        await until(() => unread() === 4);
+        check(new Set(inbox().comments.map(c => c.id)).size === 2, '同前缀评论独立，网友互相回复不通知');
+        click('msg-list .iphone-xhs__msg-row:nth-child(3)');
+        check(unread() === 3 && find('noteview').classList.contains('is-open'), '打开单条汇总只减一条未读');
+        click('note-back');
+        app._openXhsInbox('likes');
+        check(unread() === 3, '重复查看不影响其他分类');
+        app._openXhsInbox('follows');
+        app._openXhsInbox('comments');
+        check(!unread() && !find('tab-badge'), '三个入口与底栏同步');
+        await iphoneQqFloorSyncChain;
+        ctx.chatMetadata = JSON.parse(JSON.stringify(ctx.chatMetadata));
+        check(!unread() && inbox().comments.length === 2, '重载存档后已读和清空仍有效');
+        const fresh = iphoneGetXhsData();
+        fresh.notes.at(-1).comments.push({ name: '丁', id: 'latest', text: '新消息' });
+        iphoneSetXhsData(app, fresh);
+        check(!unread() && find('inbox-list').textContent.includes('新消息'), '已打开的收件箱接收新消息并标为已读');
+        click('inbox .iphone-xhs__prof-back');
+        const more = iphoneGetXhsData();
+        more.notes.at(-1).comments.push({ name: '丁', id: 'later', text: '后来才到' });
+        iphoneSetXhsData(app, more);
+        check(unread() === 1 && find('tab-badge').textContent === '1', '收件箱关闭后恢复未读提醒');
+        app.remove();
+        ctx.chat = [];
+      }
+
       set(20000000000.05);
       const { order } = iphoneTaobaoPurchase(iphoneGetTaobaoData().products[0], 1, null);
       check(balance() === (2000000000005 - Math.round(order.total * 100)) / 100, '大额淘宝付款');
